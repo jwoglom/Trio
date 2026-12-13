@@ -68,6 +68,7 @@ struct TandemPumpHandoffView: View {
             } label: {
                 Image(systemName: "delete.left")
             }
+            .buttonStyle(PadKeyStyle())
             .accessibilityLabel("Delete")
             .accessibilityIdentifier("tandem_key_delete")
             key("0")
@@ -75,7 +76,9 @@ struct TandemPumpHandoffView: View {
                 model.pair(code: code)
                 code = ""
             }
+            .buttonStyle(PadKeyStyle())
             .disabled(code.count != Self.codeLength)
+            .opacity(code.count == Self.codeLength ? 1 : 0.4)
             .accessibilityIdentifier("tandem_key_ok")
         }
         Button("Cancel", role: .cancel) {
@@ -89,6 +92,7 @@ struct TandemPumpHandoffView: View {
         Button(digit) {
             if code.count < Self.codeLength { code.append(digit) }
         }
+        .buttonStyle(PadKeyStyle())
         .accessibilityIdentifier("tandem_key_\(digit)")
     }
 
@@ -112,9 +116,24 @@ struct TandemPumpHandoffView: View {
         )
         .font(.footnote)
         .foregroundStyle(.secondary)
-        Button("Read pump") { model.readPump() }
+        Button(model.isReading ? "Reading the pump…" : "Read pump") { model.readPump() }
+            .disabled(model.isReading)
             .accessibilityIdentifier("tandem_handoff_read")
         Button("Give pump back") { model.giveBack() }
             .accessibilityIdentifier("tandem_handoff_give_back")
+    }
+}
+
+/// Short keys, so the PIN and all four rows of the pad fit on the screen under the clock.
+private struct PadKeyStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.monospacedDigit())
+            .frame(maxWidth: .infinity, minHeight: 32)
+            .background(
+                Color.gray.opacity(configuration.isPressed ? 0.5 : 0.25),
+                in: RoundedRectangle(cornerRadius: 9)
+            )
+            .contentShape(Rectangle())
     }
 }

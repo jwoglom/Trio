@@ -24,6 +24,7 @@ import WatchConnectivity
     @Published private(set) var reservoirUnits: Double?
     @Published private(set) var batteryPercent: Int?
     @Published private(set) var lastSync: Date?
+    @Published private(set) var isReading = false
 
     private var pump: TandemPumpManager?
     private let delegate: TandemPumpHandoffDelegate
@@ -118,9 +119,15 @@ import WatchConnectivity
         }
     }
 
+    /// `ensureCurrentPumpData` answers from the last read for minutes after it, so a tap would do nothing.
     func readPump() {
-        pump?.ensureCurrentPumpData { _ in
-            Task { @MainActor in self.refresh() }
+        guard let pump, !isReading else { return }
+        isReading = true
+        pump.attemptReconnect { _ in
+            Task { @MainActor in
+                self.isReading = false
+                self.refresh()
+            }
         }
     }
 
@@ -150,6 +157,7 @@ import WatchConnectivity
         pump = nil
         try? FileManager.default.removeItem(at: stateURL)
         phase = .idle
+        isReading = false
         isConnected = false
         reservoirUnits = nil
         batteryPercent = nil
