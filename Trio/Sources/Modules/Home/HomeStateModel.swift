@@ -563,6 +563,15 @@ extension Home {
                 .receive(on: DispatchQueue.main)
                 .weakAssign(to: \.bolusStatus, on: self)
                 .store(in: &subscriptions)
+
+            // Sent on every pump status update: a status highlight can change with no dose or reservoir reading
+            // behind it, as when the pump is handed off.
+            provider.deviceManager.bolusTrigger
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    self?.displayPumpStatusHighlightMessage()
+                }
+                .store(in: &subscriptions)
         }
 
         /// Main actor because SwiftUI reads `activeTherapyProfileName` while drawing the chart.

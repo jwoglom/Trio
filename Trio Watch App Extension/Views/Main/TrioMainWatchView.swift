@@ -237,8 +237,8 @@ struct TrioMainWatchView: View {
                 }
             }
             .toolbar {
-                // the status page has its own actions
-                if currentPage != 3 {
+                // the status page has its own actions, and the Tandem prototype page a number pad under the bottom bar
+                if currentPage < 3 {
                     ToolbarItem(placement: .topBarLeading) {
                         Button {
                             if loanActive { navigationPath.append(TrioOnWatchHistoryView.Filter.insulin) }

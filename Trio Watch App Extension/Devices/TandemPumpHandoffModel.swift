@@ -101,7 +101,14 @@ import WatchConnectivity
         phase = .pairing
         message = nil
         pump.pairToTakeControl(code: code, searchingFor: 60) { error in
-            let text = error.map { ($0 as? LocalizedError)?.errorDescription ?? $0.localizedDescription }
+            let text = error.map { error -> String in
+                if case PumpCommError.pumpNotConnected = error {
+                    return String(
+                        localized: "No pump ready to pair was found. Place the pump on its charging pad, pick it up, double-press its button, then try again."
+                    )
+                }
+                return (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
             Task { @MainActor in
                 WatchLogger.shared.info(.pump, text.map { "Pairing the Tandem pump failed: \($0)" } ?? "Tandem pump paired")
                 self.phase = .needsCode
