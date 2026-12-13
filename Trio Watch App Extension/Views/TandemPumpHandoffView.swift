@@ -3,9 +3,7 @@ import SwiftUI
 /// Prototype screen: take a Tandem pump from the iPhone by pairing, see that the watch holds it, give it back.
 struct TandemPumpHandoffView: View {
     @ObservedObject var model: TandemPumpHandoffModel
-    @State private var code = ""
-
-    private static let codeLength = 6
+    @State private var enteringCode = false
 
     var body: some View {
         ScrollView {
@@ -24,6 +22,9 @@ struct TandemPumpHandoffView: View {
                 }
             }
             .padding(.horizontal, 4)
+        }
+        .sheet(isPresented: $enteringCode) {
+            TandemPinPad { model.pair(code: $0) }
         }
     }
 
@@ -55,45 +56,10 @@ struct TandemPumpHandoffView: View {
             "Place your Mobi on the charging pad. Pick it up, wait a second, then double-press its button. You should hear two beeps. Then enter the pump's 6-digit PIN."
         )
         .font(.footnote)
-        Text(code.isEmpty ? "PIN" : code)
-            .font(.title3.monospacedDigit())
-            .frame(maxWidth: .infinity)
-            .accessibilityIdentifier("tandem_handoff_code")
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 3), spacing: 4) {
-            ForEach(["1", "2", "3", "4", "5", "6", "7", "8", "9"], id: \.self) { digit in
-                key(digit)
-            }
-            Button {
-                if !code.isEmpty { code.removeLast() }
-            } label: {
-                Image(systemName: "delete.left")
-            }
-            .buttonStyle(PadKeyStyle())
-            .accessibilityLabel("Delete")
-            .accessibilityIdentifier("tandem_key_delete")
-            key("0")
-            Button("OK") {
-                model.pair(code: code)
-                code = ""
-            }
-            .buttonStyle(PadKeyStyle())
-            .disabled(code.count != Self.codeLength)
-            .opacity(code.count == Self.codeLength ? 1 : 0.4)
-            .accessibilityIdentifier("tandem_key_ok")
-        }
-        Button("Cancel", role: .cancel) {
-            code = ""
-            model.cancel()
-        }
-        .accessibilityIdentifier("tandem_handoff_cancel")
-    }
-
-    private func key(_ digit: String) -> some View {
-        Button(digit) {
-            if code.count < Self.codeLength { code.append(digit) }
-        }
-        .buttonStyle(PadKeyStyle())
-        .accessibilityIdentifier("tandem_key_\(digit)")
+        Button("Enter PIN") { enteringCode = true }
+            .accessibilityIdentifier("tandem_handoff_enter_pin")
+        Button("Cancel", role: .cancel) { model.cancel() }
+            .accessibilityIdentifier("tandem_handoff_cancel")
     }
 
     @ViewBuilder private var holding: some View {
@@ -124,12 +90,66 @@ struct TandemPumpHandoffView: View {
     }
 }
 
-/// Short keys, so the PIN and all four rows of the pad fit on the screen under the clock.
+/// A sheet of its own that does not scroll: on the scrolling page the pad's first row could sit under the clock,
+/// where a tap does not land.
+private struct TandemPinPad: View {
+    let submit: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var code = ""
+
+    private static let codeLength = 6
+    private static let rows = [["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"]]
+
+    var body: some View {
+        VStack(spacing: 3) {
+            Text(code.isEmpty ? "PIN" : code)
+                .font(.headline.monospacedDigit())
+                .accessibilityIdentifier("tandem_handoff_code")
+            ForEach(Self.rows, id: \.self) { row in
+                HStack(spacing: 3) {
+                    ForEach(row, id: \.self) { digit in
+                        key(digit)
+                    }
+                }
+            }
+            HStack(spacing: 3) {
+                Button {
+                    if !code.isEmpty { code.removeLast() }
+                } label: {
+                    Image(systemName: "delete.left")
+                }
+                .buttonStyle(PadKeyStyle())
+                .accessibilityLabel("Delete")
+                .accessibilityIdentifier("tandem_key_delete")
+                key("0")
+                Button("OK") {
+                    submit(code)
+                    dismiss()
+                }
+                .buttonStyle(PadKeyStyle())
+                .disabled(code.count != Self.codeLength)
+                .opacity(code.count == Self.codeLength ? 1 : 0.4)
+                .accessibilityIdentifier("tandem_key_ok")
+            }
+        }
+        .padding(.horizontal, 2)
+    }
+
+    private func key(_ digit: String) -> some View {
+        Button(digit) {
+            if code.count < Self.codeLength { code.append(digit) }
+        }
+        .buttonStyle(PadKeyStyle())
+        .accessibilityIdentifier("tandem_key_\(digit)")
+    }
+}
+
 private struct PadKeyStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.body.monospacedDigit())
-            .frame(maxWidth: .infinity, minHeight: 32)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(
                 Color.gray.opacity(configuration.isPressed ? 0.5 : 0.25),
                 in: RoundedRectangle(cornerRadius: 9)
