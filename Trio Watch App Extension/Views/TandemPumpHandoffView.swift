@@ -1,0 +1,120 @@
+import SwiftUI
+
+/// Prototype screen: take a Tandem pump from the iPhone by pairing, see that the watch holds it, give it back.
+struct TandemPumpHandoffView: View {
+    @ObservedObject var model: TandemPumpHandoffModel
+    @State private var code = ""
+
+    private static let codeLength = 6
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Tandem pump")
+                    .font(.headline)
+                Text("Prototype, not for use on a person. This watch reads the pump and sends it no insulin.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                content
+                if let message = model.message {
+                    Text(message)
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                        .accessibilityIdentifier("tandem_handoff_message")
+                }
+            }
+            .padding(.horizontal, 4)
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch model.phase {
+        case .idle:
+            Text("After you hand off the pump on your iPhone, this watch can take it by pairing with the pump's PIN.")
+                .font(.footnote)
+            Button("Take pump from iPhone") { model.takeFromPhone() }
+                .accessibilityIdentifier("tandem_handoff_take")
+        case .asking:
+            ProgressView()
+            Text("Asking your iPhone…")
+                .font(.footnote)
+        case .needsCode:
+            codeEntry
+        case .pairing:
+            ProgressView()
+            Text("Pairing with the pump…")
+                .font(.footnote)
+                .accessibilityIdentifier("tandem_handoff_pairing")
+        case .holding:
+            holding
+        }
+    }
+
+    @ViewBuilder private var codeEntry: some View {
+        Text(
+            "Place your Mobi on the charging pad. Pick it up, wait a second, then double-press its button. You should hear two beeps. Then enter the pump's 6-digit PIN."
+        )
+        .font(.footnote)
+        Text(code.isEmpty ? "PIN" : code)
+            .font(.title3.monospacedDigit())
+            .frame(maxWidth: .infinity)
+            .accessibilityIdentifier("tandem_handoff_code")
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 3), spacing: 4) {
+            ForEach(["1", "2", "3", "4", "5", "6", "7", "8", "9"], id: \.self) { digit in
+                key(digit)
+            }
+            Button {
+                if !code.isEmpty { code.removeLast() }
+            } label: {
+                Image(systemName: "delete.left")
+            }
+            .accessibilityLabel("Delete")
+            .accessibilityIdentifier("tandem_key_delete")
+            key("0")
+            Button("OK") {
+                model.pair(code: code)
+                code = ""
+            }
+            .disabled(code.count != Self.codeLength)
+            .accessibilityIdentifier("tandem_key_ok")
+        }
+        Button("Cancel", role: .cancel) {
+            code = ""
+            model.cancel()
+        }
+        .accessibilityIdentifier("tandem_handoff_cancel")
+    }
+
+    private func key(_ digit: String) -> some View {
+        Button(digit) {
+            if code.count < Self.codeLength { code.append(digit) }
+        }
+        .accessibilityIdentifier("tandem_key_\(digit)")
+    }
+
+    @ViewBuilder private var holding: some View {
+        Text(model.isConnected ? "This watch holds the pump." : "This watch holds the pump. Not connected right now.")
+            .accessibilityIdentifier("tandem_handoff_holding")
+        if let units = model.reservoirUnits {
+            Text("Reservoir: \(Int(units.rounded())) U")
+                .font(.footnote)
+        }
+        if let percent = model.batteryPercent {
+            Text("Pump battery: \(percent)%")
+                .font(.footnote)
+        }
+        if let lastSync = model.lastSync {
+            Text("Last read: \(lastSync.formatted(date: .omitted, time: .shortened))")
+                .font(.footnote)
+        }
+        Text(
+            "While the watch holds the pump, Trio on your iPhone can't reach it. The pump keeps delivering from its own settings."
+        )
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        Button("Read pump") { model.readPump() }
+            .accessibilityIdentifier("tandem_handoff_read")
+        Button("Give pump back") { model.giveBack() }
+            .accessibilityIdentifier("tandem_handoff_give_back")
+    }
+}

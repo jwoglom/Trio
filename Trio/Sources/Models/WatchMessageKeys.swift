@@ -112,4 +112,14 @@ enum WatchMessageKeys {
     static let forecastConeMin = "forecastConeMin"
     static let forecastConeMax = "forecastConeMax"
     static let forecastLines = "forecastLines"
+
+    // Tandem pump hand-off prototype
+    /// The watch asks for the export of a Tandem pump this phone has handed off.
+    static let tandemHandoffQuery = "tandemHandoffQuery"
+    /// Binary property list of the pump manager's `SharedDeviceConfiguration`.
+    static let tandemHandoffExport = "tandemHandoffExport"
+    /// Why no export came: one of the two values below.
+    static let tandemHandoffRefusal = "tandemHandoffRefusal"
+    static let tandemHandoffNoPump = "noTandemPump"
+    static let tandemHandoffNotHandedOff = "notHandedOff"
 }
