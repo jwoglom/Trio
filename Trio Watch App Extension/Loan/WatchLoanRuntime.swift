@@ -28,8 +28,13 @@ import WatchKit
                 notificationsAllowed: {
                     let settings = await UNUserNotificationCenter.current().notificationSettings()
                     #if targetEnvironment(simulator)
-                        // an unsigned simulator build has no time-sensitive entitlement to enable
-                        return settings.authorizationStatus == .authorized
+                        // A fresh simulator has never been asked, shows no prompt from here, and an unsigned build has no
+                        // time-sensitive entitlement: provisional authorization needs no answer.
+                        if settings.authorizationStatus == .notDetermined {
+                            _ = try? await UNUserNotificationCenter.current()
+                                .requestAuthorization(options: [.alert, .sound, .provisional])
+                        }
+                        return settings.authorizationStatus != .denied
                     #else
                         return settings.authorizationStatus == .authorized && settings.timeSensitiveSetting == .enabled
                     #endif
