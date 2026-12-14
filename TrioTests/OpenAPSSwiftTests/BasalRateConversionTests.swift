@@ -79,6 +79,7 @@ import Testing
             DeterminationGenerator.checkCurrentTempBasalRateSafety(
                 currentTemp: currentTemp,
                 lastTempTarget: lastTemp,
+                microBolusAllowed: true,
                 currentTime: now
             ) == nil
         )
@@ -100,8 +101,32 @@ import Testing
             DeterminationGenerator.checkCurrentTempBasalRateSafety(
                 currentTemp: currentTemp,
                 lastTempTarget: lastTemp,
+                microBolusAllowed: true,
                 currentTime: now
             ) == "Warning: currenttemp rate 0.57 != lastTemp rate 0.571 from pumphistory; canceling temp"
+        )
+    }
+
+    @Test("with micro boluses not allowed, a mismatch is not cancelled, as in oref JS")
+    func mismatchIsNotCheckedWithoutMicroBoluses() {
+        let now = Date()
+        let started = now.addingTimeInterval(-15 * 60)
+        let currentTemp = TempBasal(duration: 15, rate: current(0.57), temp: .absolute, timestamp: now)
+        let lastTemp = IobResult.LastTemp(
+            rate: fromHistory(0.571),
+            timestamp: started,
+            started_at: started,
+            date: UInt64(started.timeIntervalSince1970 * 1000),
+            duration: 30
+        )
+
+        #expect(
+            DeterminationGenerator.checkCurrentTempBasalRateSafety(
+                currentTemp: currentTemp,
+                lastTempTarget: lastTemp,
+                microBolusAllowed: false,
+                currentTime: now
+            ) == nil
         )
     }
 }
