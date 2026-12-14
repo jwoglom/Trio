@@ -38,7 +38,7 @@ extension WatchLoanHost {
             status.phase = .stopped(reason)
         }
         status.phoneReachable = env.transport.isReachable
-        status.pumpIsPatch = Self.isPatch(snapshot)
+        status.pumpKind = Self.pumpKind(snapshot)
         status.pumpAdopted = pump != nil
         status.pumpNeedsPairing = pump?.needsPairingCode ?? false
         status.isPairingPump = isPairingPump
