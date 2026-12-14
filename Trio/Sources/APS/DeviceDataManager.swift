@@ -628,6 +628,11 @@ extension BaseDeviceDataManager: PumpManagerDelegate {
                 )
                 lastEventDate = events.last?.date
                 completion(nil)
+                if !events.isEmpty, let coordinator = resolver?.resolve(WatchLoanCoordinator.self) {
+                    let dates = events.map(\.date)
+                    // detached: an audit reads the store and must not delay the next event batch
+                    Task { await coordinator.pumpRecordsStored(dated: dates) }
+                }
                 // the pump withdrew these events; remove their NS treatments
                 if !purgedUploadedIds.isEmpty, let nightscoutManager = resolver?.resolve(NightscoutManager.self) {
                     // detached: remote cleanup must not delay the next event batch

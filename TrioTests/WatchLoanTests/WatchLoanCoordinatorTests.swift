@@ -156,6 +156,9 @@ final class FakeLoanHost: WatchLoanPhoneHost {
 
     func bookedEvents(since date: Date) async throws -> [PumpHistoryEvent] { booked.filter { $0.timestamp >= date } }
 
+    /// As the pump manager's own report reaches the store, past the loan's record batches.
+    func storePumpRecord(_ event: PumpHistoryEvent) { booked.append(event) }
+
     func replaceAuditBolus(id: String, units: Double, at date: Date) async throws {
         auditBookings.append((id, units))
         booked.removeAll { $0.id == id }
@@ -550,6 +553,36 @@ final class FakeLoanHost: WatchLoanPhoneHost {
         #expect(rig.host.auditRows.isEmpty)
         #expect(rig.host.bookedAuditUnits == [1.0, 0.4, 0])
         #expect(await rig.coordinator.state == .home(epoch: 2, lastLoan: .superseding(epoch: 1, at: rig.clock.now)))
+    }
+
+    @Test(
+        "The pump's own record of a loan's dose, stored after the audit, replaces what the audit booked for it"
+    ) func pumpRecordsAfterTheAudit() async throws {
+        let rig = try Rig()
+        try await rig.lend()
+        rig.clock.advance(1800)
+        rig.double.odometer = 11
+        await rig.coordinator.takeBack()
+        #expect(rig.host.auditAmounts == [1.0])
+
+        let given = rig.clock.now.addingTimeInterval(-600)
+        rig.host.storePumpRecord(PumpHistoryEvent(id: "pump-record-1", type: .bolus, timestamp: given, amount: 0.6))
+        await rig.coordinator.pumpRecordsStored(dated: [given])
+        #expect(rig.host.auditAmounts == [0.4])
+
+        await rig.coordinator.pumpRecordsStored(dated: [given])
+        #expect(rig.host.bookedAuditUnits == [1.0, 0.4])
+    }
+
+    @Test("Pump records stored while the watch still has the pump start no audit") func pumpRecordsDuringTheLoan() async throws {
+        let rig = try Rig()
+        try await rig.lend()
+        rig.clock.advance(600)
+
+        await rig.coordinator.pumpRecordsStored(dated: [rig.clock.now.addingTimeInterval(-60)])
+
+        #expect(rig.host.auditBookings.isEmpty)
+        #expect(rig.host.notices.isEmpty)
     }
 
     @Test("A dose the watch booked as delivered counts; the audit doesn't book it again") func bookedIntent() async throws {

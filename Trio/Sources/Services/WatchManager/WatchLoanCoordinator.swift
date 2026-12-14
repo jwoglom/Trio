@@ -71,6 +71,12 @@ struct WatchLoanLedger: Codable, Equatable {
         var bolusID: String {
             WatchLoanAudit.auditBolusIDPrefix + (epoch.map(String.init) ?? "pod-\(Int(start.timeIntervalSince1970))")
         }
+
+        /// An audit that has run, with one of `dates` inside its window.
+        func windowHolds(_ dates: [Date]) -> Bool {
+            guard let end else { return false }
+            return dates.contains { $0 >= start && $0 <= end }
+        }
     }
 
     struct WatchLoop: Codable, Equatable {
@@ -789,6 +795,18 @@ actor WatchLoanCoordinator {
             else { return }
             await self.recompute(&entry)
             await self.saveAudit(entry)
+        }
+    }
+
+    /// A pump that keeps a history has it read after a take-back, so its own records for a loan can be stored after
+    /// that loan's audit. They explain more of the window, as late watch records do.
+    func pumpRecordsStored(dated dates: [Date]) async {
+        guard ledger.audits.contains(where: { $0.windowHolds(dates) }) else { return }
+        await serializedAudit {
+            for var entry in await self.ledger.audits where entry.windowHolds(dates) {
+                await self.recompute(&entry)
+                await self.saveAudit(entry)
+            }
         }
     }
 
