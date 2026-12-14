@@ -124,7 +124,9 @@ final class NoBackgroundActivity: LoanBackgroundActivity {
     /// After the adopt, until the watch's own first CGM reading: the first G7 bond needs Trio in front, so the
     /// watch doesn't report itself in control before then.
     var awaitingFirstReading = false
-    var isInControl: Bool { state.mayCommandPump && !awaitingFirstReading }
+    var isInControl: Bool { state.mayCommandPump && !awaitingFirstReading && pump?.needsPairingCode != true }
+    /// A pairing with the pump is running, started from the code the user entered.
+    var isPairingPump = false
     /// The last loan notice, so the screens can keep a refusal on screen until the user dismisses it.
     var lastAlert: LoanAlert?
 
@@ -518,8 +520,9 @@ final class NoBackgroundActivity: LoanBackgroundActivity {
         let timeout = env.adoptTimeout
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+            // a pump that waits for its pairing code is not unreachable
             guard let self, self.pump === manager, !manager.refusesSessions, !self.pumpAnsweredSinceAdopt,
-                  !manager.isControlReady,
+                  !manager.isControlReady, !manager.needsPairingCode,
                   case .holding = self.state
             else { return }
             await self.handle(.takeControlResult(succeeded: false))
@@ -619,6 +622,26 @@ final class NoBackgroundActivity: LoanBackgroundActivity {
     func pumpControlBecameReady(_ manager: LoanPump) {
         guard pump === manager else { return }
         pumpAnsweredSinceAdopt = true
+    }
+
+    /// Pairs a pump that takes a new controller only by its code. Nil once this watch holds it.
+    func pairPump(code: String) async -> String? {
+        await loaded.value
+        guard case .holding = state, let pump, pump.needsPairingCode, !isPairingPump else { return nil }
+        isPairingPump = true
+        defer { isPairingPump = false }
+        let held = env.beginActivity("Trio pump pairing")
+        defer { held.end() }
+        let error: Error? = await withCheckedContinuation { continuation in
+            pump.pairToTakeControl(code: code) { continuation.resume(returning: $0) }
+        }
+        guard let error else {
+            WatchLogger.shared.info(.loop, "Pump paired with this watch")
+            pumpAnsweredSinceAdopt = true
+            return nil
+        }
+        WatchLogger.shared.warning(.loop, "Pairing the pump failed", error: error)
+        return (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     }
 
     func pumpStateNotSaved() {

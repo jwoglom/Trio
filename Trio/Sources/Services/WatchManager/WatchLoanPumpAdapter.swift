@@ -3,6 +3,7 @@ import LoopKit
 import LoopKitUI
 import MedtrumKit
 import OmnipodKit
+import TandemKit
 
 /// A pump that can be lent to Apple Watch and taken back (the OmnipodKit and MedtrumKit controller hand-off).
 protocol SupersedingDeviceControl: ExclusiveDeviceControl {
@@ -16,6 +17,18 @@ protocol SupersedingDeviceControl: ExclusiveDeviceControl {
     var deliveryEndsAt: Date? { get }
     /// A faulted pump delivers nothing more; its delivered total is its last.
     var deliveredUnitsAreFinal: Bool { get }
+    /// The kit offers this pump for a loan at all.
+    var offersLoan: Bool { get }
+    /// A take is trying the key this phone holds; it ends holding the pump or needing its pairing code.
+    var isTakingControl: Bool { get }
+    /// Another controller paired the pump since: this phone takes it back only by pairing, which the user does.
+    var needsPairingCode: Bool { get }
+}
+
+extension SupersedingDeviceControl {
+    var offersLoan: Bool { true }
+    var isTakingControl: Bool { false }
+    var needsPairingCode: Bool { false }
 }
 
 typealias LoanablePump = PumpDeliveryOdometer & PumpManagerUI & SupersedingDeviceControl
@@ -26,6 +39,13 @@ extension OmniPumpManager: SupersedingDeviceControl {
 }
 
 extension MedtrumPumpManager: SupersedingDeviceControl {}
+
+/// A Mobi keeps one pairing key: the watch takes the pump by pairing, and so does this phone to take it back.
+extension TandemPumpManager: SupersedingDeviceControl {
+    var offersLoan: Bool { state.featureFlags.deviceHandoff || !state.controlHandoff.isHolding }
+    var isTakingControl: Bool { state.controlHandoff.isTaking }
+    var needsPairingCode: Bool { state.controlHandoff.needsPairing }
+}
 
 /// Every kit call of a hand-off goes through here, so a kit API change touches this file only.
 /// Calls that wait out a pod session run off the main thread.
@@ -46,7 +66,7 @@ final class WatchLoanPumpAdapter {
     }
 
     init?(_ pumpManager: PumpManager?) {
-        guard let manager = pumpManager as? LoanablePump else { return nil }
+        guard let manager = pumpManager as? LoanablePump, manager.offersLoan else { return nil }
         self.manager = manager
     }
 
@@ -57,8 +77,11 @@ final class WatchLoanPumpAdapter {
     var supportedBolusVolumes: [Double] { manager.supportedBolusVolumes }
     var isReleased: Bool { manager.isControlReleased }
     var refusesSessions: Bool { manager.refusesSessions }
-    /// Not released and not refusing: the kit would run this phone's next session.
-    var holdsPod: Bool { !isReleased && !refusesSessions }
+    /// Not released, not refusing and not waiting on a pairing: the kit would run this phone's next session.
+    var holdsPod: Bool { !isReleased && !refusesSessions && !manager.isTakingControl && !manager.needsPairingCode }
+    var needsPairingCode: Bool { manager.needsPairingCode }
+    /// How long a take waits for a kit that tries the key it holds before it knows.
+    static let takeWait: TimeInterval = 45
     var foreignSessionDetectedAt: Date? { manager.foreignSessionDetectedAt }
     var deliveredUnits: (units: Double, at: Date)? { manager.deliveredUnits }
     var pulse: Double { manager.deliveryPulseUnits }
@@ -92,6 +115,10 @@ final class WatchLoanPumpAdapter {
             case let .superseding(until): self.manager.takeControl(supersedingAnotherControllerUntil: until)
             case .liftingRefusal: self.manager.takeControlLiftingRefusal()
             }
+        }
+        let deadline = Date().addingTimeInterval(Self.takeWait)
+        while manager.isTakingControl, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 500_000_000)
         }
         return holdsPod
     }

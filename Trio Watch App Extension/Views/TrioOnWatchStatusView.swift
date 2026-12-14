@@ -22,6 +22,8 @@ struct TrioOnWatchActions {
     var phoneAnswers: () async -> Bool = { true }
     /// Forgets the last notice, so an old refusal doesn't show as the next hand-off's outcome.
     var clearNotice: () -> Void = {}
+    /// Pairs the lent pump with its code; nil once the watch holds it, otherwise why not.
+    var pairPump: (String) async -> String? = { _ in nil }
 
     @MainActor static var live: TrioOnWatchActions {
         guard let host = WatchLoanRuntime.host else { return TrioOnWatchActions() }
@@ -39,7 +41,8 @@ struct TrioOnWatchActions {
             cancelBolus: { await host.cancelBolus() },
             confirmBolus: { await host.confirmBolus() },
             phoneAnswers: { await host.phoneAnswers() },
-            clearNotice: { host.lastAlert = nil }
+            clearNotice: { host.lastAlert = nil },
+            pairPump: { await host.pairPump(code: $0) }
         )
     }
 }
@@ -102,6 +105,12 @@ enum HandOffStage: Equatable {
         if case let .stopped(reason) = status.phase {
             return .failed(TrioOnWatchStatus.stopReason(reason, patch: status.pumpIsPatch))
         }
+        if kind == .start, status.pumpNeedsPairing, status.phase == .waitingForReading {
+            return .succeeded(String(
+                localized: "Your iPhone has let go of your pump. Pair it with your watch next.",
+                comment: "Watch Start: the pump waits for its pairing code"
+            ))
+        }
         switch (kind, status.phase) {
         case (.start, .inControl):
             return .succeeded(String(localized: "Your watch is in control.", comment: "Watch Start succeeded"))
@@ -156,6 +165,8 @@ struct TrioOnWatchStatusView: View {
     @State private var handOff: HandOffKind?
     @State private var endPhoneSilent = false
     @State private var result: ActionResult?
+    @State private var showingPinPad = false
+    @State private var pairingMessage: String?
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -173,6 +184,10 @@ struct TrioOnWatchStatusView: View {
 
                     if status.phase == .starting || status.phase == .ending {
                         ProgressView()
+                    }
+
+                    if status.pumpNeedsPairing, status.phase == .waitingForReading {
+                        pumpPairing
                     }
                 }
 
@@ -250,6 +265,12 @@ struct TrioOnWatchStatusView: View {
         .fullScreenCover(item: $result) { result in
             ActionResultView(result: result) { self.result = nil }
         }
+        .sheet(isPresented: $showingPinPad) {
+            LoanPinPad { code in
+                pairingMessage = nil
+                Task { pairingMessage = await actions.pairPump(code) }
+            }
+        }
         .confirmationDialog(
             String(localized: "End Trio on Watch?", comment: "Watch End confirmation title"),
             isPresented: $showingEndConfirmation,
@@ -271,6 +292,26 @@ struct TrioOnWatchStatusView: View {
             Button(String(localized: "Cancel", comment: "Cancel button"), role: .cancel) {}
         } message: {
             Text(String(localized: "Your iPhone takes back your pump and sensor.", comment: "Watch End confirmation message"))
+        }
+    }
+
+    @ViewBuilder private var pumpPairing: some View {
+        if status.isPairingPump {
+            ProgressView()
+            Text(String(localized: "Pairing with your pump…", comment: "Watch: pairing the lent pump"))
+                .font(.footnote)
+                .accessibilityIdentifier("loan_pump_pairing")
+        } else {
+            Button(String(localized: "Pair Pump", comment: "Watch: opens the pump's PIN pad")) {
+                showingPinPad = true
+            }
+            .accessibilityIdentifier("loan_pair_pump")
+        }
+        if let pairingMessage {
+            Text(pairingMessage)
+                .font(.footnote)
+                .foregroundStyle(.orange)
+                .accessibilityIdentifier("loan_pair_message")
         }
     }
 

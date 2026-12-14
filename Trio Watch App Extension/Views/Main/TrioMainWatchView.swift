@@ -181,12 +181,6 @@ struct TrioMainWatchView: View {
                     }
                     .tag(3)
                 }
-
-                #if DEBUG
-                    // Page 5: the Tandem pump hand-off prototype
-                    TandemPumpHandoffView(model: TandemPumpHandoffModel.shared)
-                        .tag(4)
-                #endif
             }
             .onAppear {
                 #if DEBUG

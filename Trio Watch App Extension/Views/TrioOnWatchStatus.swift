@@ -80,6 +80,9 @@ struct TrioOnWatchStatus: Equatable {
     var sensorEndsAt: Date?
     /// The watch has no key for the sensor yet and pairs at the next connection.
     var sensorNeedsPairing = false
+    /// The pump takes a new controller only by pairing, and waits for its code on this watch.
+    var pumpNeedsPairing = false
+    var isPairingPump = false
     var battery: Float?
     var override: Adjustment?
     var tempTarget: Adjustment?
@@ -407,6 +410,9 @@ extension TrioOnWatchStatus {
     }
 
     var header: (symbol: String, title: String, tint: Color) {
+        if pumpNeedsPairing, phase == .waitingForReading {
+            return ("applewatch", String(localized: "Pair your pump", comment: "Watch status header: the lent pump waits for its code"), .orange)
+        }
         switch phase {
         case .phone:
             return ("iphone", String(localized: "Your iPhone is in control", comment: "Watch status header"), .primary)
@@ -456,6 +462,12 @@ extension TrioOnWatchStatus {
     }
 
     func footer() -> String {
+        if pumpNeedsPairing, phase == .waitingForReading {
+            return Self.notGivingInsulinYet + " " + String(
+                localized: "Place your pump on its charging pad, pick it up and double-press its button. Then tap Pair Pump and enter the pump's 6-digit PIN. Your pump runs its scheduled basal until then.",
+                comment: "Watch status footer while a lent pump waits for its pairing code"
+            )
+        }
         switch phase {
         case .phone:
             return String(

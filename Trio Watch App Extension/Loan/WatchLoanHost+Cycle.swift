@@ -52,6 +52,10 @@ extension WatchLoanHost {
                     "The watch's sensor missed the reading at \(times): used the phone's (\(cycleInfo.phoneReadings ?? 0) in this loan)"
                 )
                 evaluateGlucoseAlarms(latest: latest, now: now)
+                #if targetEnvironment(simulator)
+                    // a simulator has no sensor of its own to wait for
+                    awaitingFirstReading = false
+                #endif
                 // an old one only fills the gap: the glucose check would stop a cycle on it
                 if now.timeIntervalSince(latest.dateString) < 6 * 60 {
                     await runCycle(trigger: .phoneReading)
@@ -154,6 +158,11 @@ extension WatchLoanHost {
         // the kit refuses every session after another controller used the pod
         if pump.refusesSessions || pump.foreignSessionDetectedAt != nil {
             await process(.foreignPodSession)
+            return
+        }
+        // not a failed cycle: the pump is with no controller until the user pairs it here
+        if pump.needsPairingCode {
+            WatchLogger.shared.info(.loop, "Cycle skipped: the pump waits for its pairing code")
             return
         }
 

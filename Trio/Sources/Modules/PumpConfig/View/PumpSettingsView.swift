@@ -1,3 +1,4 @@
+import LoopKit
 import LoopKitUI
 import SwiftUI
 import UIKit
@@ -13,7 +14,9 @@ extension PumpConfig {
         func makeCoordinator() -> KitScreenToken { KitScreenToken() }
 
         func makeUIViewController(context: UIViewControllerRepresentableContext<PumpSettingsView>) -> UIViewController {
-            if let handedOver = PumpConfig.handedOverViewController(gate: watchLoanGate) { return handedOver }
+            if let handedOver = PumpConfig.handedOverViewController(gate: watchLoanGate, pump: pumpManager) {
+                return handedOver
+            }
             context.coordinator.open()
             var vc = pumpManager.settingsViewController(
                 bluetoothProvider: bluetoothManager,
@@ -64,7 +67,13 @@ extension PumpConfig {
 
     /// Pump settings and setup command the pump directly, so they stay closed while the phone isn't its owner.
     /// Returns nil when the phone may command the pump.
-    static func handedOverViewController(gate: WatchLoanGate) -> UIViewController? {
+    static func handedOverViewController(gate: WatchLoanGate, pump: PumpManager? = nil) -> UIViewController? {
+        // a pump that pairs with one device comes back through the kit's own pairing screen
+        if case .takingBack = gate.phoneState, let taken = pump as? SupersedingDeviceControl,
+           taken.needsPairingCode || taken.isTakingControl
+        {
+            return nil
+        }
         guard let refusal = gate.refusal("Pump screen", userInitiated: true) else { return nil }
         return UIHostingController(rootView: Text(refusal).padding())
     }

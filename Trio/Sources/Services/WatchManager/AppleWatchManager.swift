@@ -904,9 +904,6 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
         if WatchLoanWireKey.isStatusQuery(message) {
             return answerLoanStatusQuery(replyHandler)
         }
-        if message[WatchMessageKeys.tandemHandoffQuery] != nil {
-            return answerTandemHandoffQuery(replyHandler)
-        }
 
         guard let requestWatchUpdate = message[WatchMessageKeys.requestWatchUpdate] as? String,
               requestWatchUpdate == WatchMessageKeys.watchState
@@ -934,27 +931,6 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
             self.updateApplicationContext(with: payload)
             replyHandler([WatchMessageKeys.watchState: payload])
         }
-    }
-
-    /// Prototype. The export goes only once this phone's manager has let the pump go: a Mobi pairs with one
-    /// device at a time, and the export carries no pairing key.
-    private func answerTandemHandoffQuery(_ replyHandler: @escaping ([String: Any]) -> Void) {
-        guard let pump = apsManager.pumpManager, pump.pluginIdentifier == "TandemPumpManager",
-              let handoff = pump as? ExclusiveDeviceControl
-        else {
-            return replyHandler([WatchMessageKeys.tandemHandoffRefusal: WatchMessageKeys.tandemHandoffNoPump])
-        }
-        guard handoff.isControlReleased,
-              let export = try? PropertyListSerialization.data(
-                  fromPropertyList: handoff.exportConfiguration().rawValue,
-                  format: .binary,
-                  options: 0
-              )
-        else {
-            return replyHandler([WatchMessageKeys.tandemHandoffRefusal: WatchMessageKeys.tandemHandoffNotHandedOff])
-        }
-        info(.watch, "Tandem pump export sent to Apple Watch")
-        replyHandler([WatchMessageKeys.tandemHandoffExport: export])
     }
 
     func session(_: WCSession, didReceiveMessage message: [String: Any]) {

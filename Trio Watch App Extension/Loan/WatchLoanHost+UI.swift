@@ -2,6 +2,7 @@ import Foundation
 import LoopKit
 import MedtrumKit
 import OmnipodKit
+import TandemKit
 
 /// Read-only values and the one query the Trio on Watch screens need. Nothing here commands the pump.
 extension WatchLoanHost {
@@ -30,7 +31,7 @@ extension WatchLoanHost {
         case .requesting:
             status.phase = .starting
         case .holding:
-            status.phase = awaitingFirstReading ? .waitingForReading : .inControl
+            status.phase = awaitingFirstReading || pump?.needsPairingCode == true ? .waitingForReading : .inControl
         case .returning:
             status.phase = .ending
         case let .stopped(_, reason):
@@ -39,6 +40,8 @@ extension WatchLoanHost {
         status.phoneReachable = env.transport.isReachable
         status.pumpIsPatch = Self.isPatch(snapshot)
         status.pumpAdopted = pump != nil
+        status.pumpNeedsPairing = pump?.needsPairingCode ?? false
+        status.isPairingPump = isPairingPump
         status.lastLoopAt = loop.lastConfirmedCycleAt
         status.lastCycleAt = loop.lastCycleAt
         status.iob = loop.iob
@@ -108,6 +111,9 @@ extension WatchLoanHost {
             status.reservoir = medtrum.state.reservoir
             status.podEndsAt = medtrum.deliveryEndsAt ?? status.podEndsAt
             status.podFaulted = medtrum.deliveredUnitsAreFinal
+        } else if let tandem = pump as? TandemPumpManager {
+            status.pumpLastContact = tandem.lastSync
+            status.reservoir = tandem.reservoirLevel?.unitVolume
         }
         return status
     }

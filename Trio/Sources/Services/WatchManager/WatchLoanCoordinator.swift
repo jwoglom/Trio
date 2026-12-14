@@ -35,6 +35,8 @@ protocol WatchLoanPhoneHost: AnyObject {
     func auditNotice(units: Double, isShortfall: Bool)
     func didReturnHome()
     func onForeignPodSession(_ action: @escaping () -> Void)
+    /// Called when the kit reports it holds the pump after a take, which for a pump that pairs is after the user paired it.
+    func onPumpControlReady(_ action: @escaping () -> Void)
     /// What the watch's Start screen shows before the user confirms.
     func startFacts() async -> WatchLoanStartFacts
     /// Called after the phone stores glucose, its own sensor's or the watch's.
@@ -46,6 +48,7 @@ protocol WatchLoanPhoneHost: AnyObject {
 extension WatchLoanPhoneHost {
     func startFacts() async -> WatchLoanStartFacts { WatchLoanStartFacts() }
     func onGlucoseStored(_: @escaping () -> Void) {}
+    func onPumpControlReady(_: @escaping () -> Void) {}
     func recentGlucose() async -> [BloodGlucose] { [] }
 }
 
@@ -177,6 +180,9 @@ actor WatchLoanCoordinator {
         host.onGlucoseStored { [weak self] in
             Task { await self?.forwardReadings() }
         }
+        host.onPumpControlReady { [weak self] in
+            Task { await self?.pumpControlBecameReady() }
+        }
         await handle(.relaunched)
         announceWatchMode()
         await checkForeignSession()
@@ -213,6 +219,13 @@ actor WatchLoanCoordinator {
             answer = await queryWatchStatus(epoch: epoch)
         }
         await handle(.takeBackTapped(watchAnswer: answer))
+    }
+
+    /// A take-back that stopped at a pump needing its pairing code goes on once the kit holds the pump.
+    func pumpControlBecameReady() async {
+        guard case .takingBack = state else { return }
+        info(.watch, "The pump answers this phone again; finishing the take-back")
+        await handle(.takeBackTapped(watchAnswer: nil))
     }
 
     func usePodOnThisPhone() async {

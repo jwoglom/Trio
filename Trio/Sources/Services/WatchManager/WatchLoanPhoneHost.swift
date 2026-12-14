@@ -68,9 +68,31 @@ final class BaseWatchLoanPhoneHost: WatchLoanPhoneHost, Injectable {
     }
 
     private var cgmSharing: CGMSharing {
-        guard let cgm = fetchGlucoseManager.cgmManager as? DeviceConfigurationSharing else { return .unsupported }
+        guard let cgm = fetchGlucoseManager.cgmManager as? DeviceConfigurationSharing else {
+            #if targetEnvironment(simulator)
+                // a simulator has no sensor to share: the watch loops on the readings this phone forwards
+                return .shared
+            #else
+                return .unsupported
+            #endif
+        }
         return cgm.isConfigurationSharingEnabled ? .shared : .sharingOff
     }
+
+    /// The sensor's export for the grant.
+    private func cgmExport(at now: Date) throws -> (configuration: SharedDeviceConfiguration, stateVersion: Int?) {
+        if let cgm = sharedCGM {
+            return (cgm.exportConfiguration(), cgm.rawState["version"] as? Int)
+        }
+        #if targetEnvironment(simulator)
+            return (SharedDeviceConfiguration(managerIdentifier: Self.phoneReadingsCGM, asOf: now, state: [:]), nil)
+        #else
+            throw WatchLoanHostError.noSharedCGM
+        #endif
+    }
+
+    /// Names no sensor: in a simulator the watch has only this phone's readings.
+    static let phoneReadingsCGM = "PhoneReadings"
 
     // MARK: Start
 
@@ -125,9 +147,9 @@ final class BaseWatchLoanPhoneHost: WatchLoanPhoneHost, Injectable {
         release: WatchLoanSnapshot.OdometerReading,
         pump: WatchLoanPumpAdapter
     ) async throws -> WatchLoanSnapshot {
-        guard let cgm = sharedCGM else { throw WatchLoanHostError.noSharedCGM }
         let settings = settingsManager.settings
         let now = Date()
+        let cgm = try cgmExport(at: now)
         // the hand-off cancelled the temp basal before the release
         let oref = try await openAPS.orefInputs(
             for: settings.dosingMode,
@@ -145,8 +167,8 @@ final class BaseWatchLoanPhoneHost: WatchLoanPhoneHost, Injectable {
                 appBuild: appBuild,
                 pumpManager: pump.pluginIdentifier,
                 pumpStateVersion: pump.rawState["version"] as? Int,
-                cgmManager: cgm.pluginIdentifier,
-                cgmStateVersion: cgm.rawState["version"] as? Int
+                cgmManager: cgm.configuration.managerIdentifier,
+                cgmStateVersion: cgm.stateVersion
             ),
             requestID: requestID,
             epoch: epoch,
@@ -169,14 +191,14 @@ final class BaseWatchLoanPhoneHost: WatchLoanPhoneHost, Injectable {
             glucoseAlarmConfiguration: GlucoseAlertsStore.shared.configuration,
             pumpExport: try pump.exportedConfiguration(),
             cgmExport: try PropertyListSerialization.data(
-                fromPropertyList: cgm.exportConfiguration().rawValue,
+                fromPropertyList: cgm.configuration.rawValue,
                 format: .binary,
                 options: 0
             ),
             deliveryPulseUnits: pump.pulse,
             releaseReading: release,
             podEndsAt: pump.endsAt,
-            sensorEndsAt: (cgm as? G7CGMManager)?.sensorEndsAt,
+            sensorEndsAt: (sharedCGM as? G7CGMManager)?.sensorEndsAt,
             smoothGlucose: settings.smoothGlucose,
             smoothingWindow: settings.smoothGlucose ? try await fetchGlucoseManager.smoothingWindow() : [],
             tempTargetPresets: try await tempTargetPresets(),
@@ -640,6 +662,12 @@ final class BaseWatchLoanPhoneHost: WatchLoanPhoneHost, Injectable {
 
     func onForeignPodSession(_ action: @escaping () -> Void) {
         deviceDataManager.foreignPodSession
+            .sink { _ in action() }
+            .store(in: &subscriptions)
+    }
+
+    func onPumpControlReady(_ action: @escaping () -> Void) {
+        Foundation.NotificationCenter.default.publisher(for: .pumpControlBecameReady)
             .sink { _ in action() }
             .store(in: &subscriptions)
     }

@@ -2,6 +2,7 @@ import Foundation
 import LoopKit
 import MedtrumKit
 import OmnipodKit
+import TandemKit
 
 /// The pump the watch borrows: LoopKit's pump, hand-off and odometer APIs, and the kit's report of another
 /// controller using the pod.
@@ -13,15 +14,47 @@ protocol LoanPump: PumpManager, ExclusiveDeviceControl, PumpDeliveryOdometer {
     func readStatusIfOlder(than age: TimeInterval, completion: @escaping (Date?) -> Void)
     /// Drops the pump's link now instead of after the kit's idle delay, for a wake that sends it nothing more.
     func releaseLink()
+    /// The pump takes a new controller only by pairing, and the user has yet to enter its code on this watch.
+    var needsPairingCode: Bool { get }
+    func pairToTakeControl(code: String, completion: @escaping (Error?) -> Void)
 }
 
 extension LoanPump {
     /// Kits that keep no idle link after a session (Medtrum connects on demand) have nothing to drop.
     func releaseLink() {}
+    var needsPairingCode: Bool { false }
+    func pairToTakeControl(code _: String, completion: @escaping (Error?) -> Void) { completion(nil) }
 }
 
 extension OmniPumpManager: LoanPump {}
 extension MedtrumPumpManager: LoanPump {}
+
+/// A Mobi keeps one pairing key, so the watch holds it only once the user has paired it here.
+extension TandemPumpManager: LoanPump {
+    var needsPairingCode: Bool { state.controlHandoff.needsPairing }
+
+    func pairToTakeControl(code: String, completion: @escaping (Error?) -> Void) {
+        pairToTakeControl(code: code, searchingFor: 60) { error in
+            guard let error else { return completion(nil) }
+            if case PumpCommError.pumpNotConnected = error {
+                completion(LoanPairingError.noPumpFound)
+            } else {
+                completion(error)
+            }
+        }
+    }
+}
+
+enum LoanPairingError: LocalizedError {
+    case noPumpFound
+
+    var errorDescription: String? {
+        String(
+            localized: "No pump ready to pair was found. Place the pump on its charging pad, pick it up, double-press its button, then try again.",
+            comment: "Watch: pairing a lent pump found none at its pairing step"
+        )
+    }
+}
 
 /// Builds the one pump manager the watch keeps: once from the grant, afterwards only from its own saved state.
 struct LoanPumpFactory {
@@ -37,6 +70,12 @@ struct LoanPumpFactory {
         return manager
     }
 
+    /// A Tandem pump notifies on every change, and each notification on an open link wakes the watch app.
+    private static func onDemand(_ manager: TandemPumpManager?) -> TandemPumpManager? {
+        manager?.setConnectsOnDemand(true)
+        return manager
+    }
+
     static func savedState(of pump: PumpManager) -> [String: Any] {
         var raw = pump.rawState
         raw[pluginKey] = pump.pluginIdentifier
@@ -48,12 +87,15 @@ struct LoanPumpFactory {
             switch configuration.managerIdentifier {
             case "Medtrum": return onDemand(MedtrumPumpManager(adopting: configuration, localState: localState))
             case "Omni": return OmniPumpManager(adopting: configuration, localState: localState)
+            case TandemPumpManager.pluginIdentifier:
+                return onDemand(TandemPumpManager(adopting: configuration, localState: localState))
             default: return nil
             }
         },
         restore: { raw in
             switch raw[pluginKey] as? String {
             case "Medtrum": return onDemand(MedtrumPumpManager(rawState: raw))
+            case TandemPumpManager.pluginIdentifier: return onDemand(TandemPumpManager(rawState: raw))
             default: return OmniPumpManager(rawState: raw)
             }
         }

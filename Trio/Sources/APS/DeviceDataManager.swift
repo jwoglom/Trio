@@ -405,6 +405,12 @@ extension BaseDeviceDataManager: PumpManagerDelegate {
         info(.pump, "Pump replaced")
     }
 
+    func deviceManagerControlDidBecomeReady(_ manager: DeviceManager) {
+        guard manager is PumpManager else { return }
+        info(.pump, "The pump manager holds the pump again")
+        Foundation.NotificationCenter.default.post(name: .pumpControlBecameReady, object: nil)
+    }
+
     var detectedSystemTimeOffset: TimeInterval {
         // trustedTimeChecker.detectedSystemTimeOffset
         0
@@ -759,4 +765,8 @@ protocol PumpReservoirObserver {
 
 protocol PumpDeactivatedObserver {
     func pumpDeactivatedDidChange()
+}
+
+extension Foundation.Notification.Name {
+    static let pumpControlBecameReady = Notification.Name("pumpControlBecameReady")
 }

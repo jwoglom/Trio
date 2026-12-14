@@ -38,6 +38,8 @@ struct TrioOnWatchPhoneStatus: Equatable {
     var podRefusesSessions = false
     /// The phone's pump is a Medtrum patch: the texts say "patch", not "pod".
     var pumpIsPatch = false
+    /// The watch paired the pump, which keeps one pairing: this iPhone takes it back only by pairing it again.
+    var pumpNeedsPairing = false
     /// The pump is released while this iPhone is home, with no other device seen: it waits for the user to take it.
     var podReleasedAtHome = false
     /// A paired watch with Trio installed: the glucose can be dragged onto it to start.
@@ -245,6 +247,18 @@ struct TrioOnWatchPhoneStatus: Equatable {
 
     func banner(now _: Date) -> Banner {
         let age = lastUpdate?.formattedTimeAgo()
+        if pumpNeedsPairing, phase == .takingBack || phase == .takingBackStuck {
+            return Banner(
+                symbol: "exclamationmark.triangle.fill",
+                title: String(localized: "Pair Your Pump Again", comment: "Home banner title"),
+                subtitle: String(
+                    localized: "Your watch paired your pump. Open the pump's settings on this iPhone, choose Hand off pump and pair it. Nothing is giving insulin automatically.",
+                    comment: "Home banner subtitle: a pump that pairs with one device at a time"
+                ),
+                tint: .loopRed,
+                isCritical: true
+            )
+        }
         switch phase {
         case .home:
             return Banner(symbol: "applewatch", title: "", subtitle: "", tint: .secondary, isCritical: false)
@@ -464,6 +478,7 @@ struct TrioOnWatchPhoneStatus: Equatable {
         )
         var withPump = updated
         withPump.pumpIsPatch = pump?.pluginIdentifier == "Medtrum"
+        withPump.pumpNeedsPairing = pump?.needsPairingCode == true
         withPump.podReleasedAtHome = releasedAtHome && pump?.refusesSessions != true
         withPump.watchAppInstalled = session?.isPaired == true && session?.isWatchAppInstalled == true
         withPump.watchLoopStatus = watchLoopStatus
