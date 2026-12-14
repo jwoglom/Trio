@@ -167,6 +167,9 @@ extension WatchLoanSnapshot {
         return nil
     }
 
+    /// Names no sensor: in a simulator, which has none to share, the watch loops on the phone's readings.
+    static let phoneReadingsCGM = "PhoneReadings"
+
     /// A `SharedDeviceConfiguration.rawValue` from its property list, if it has the keys every export carries.
     static func configuration(from data: Data) -> [String: Any]? {
         guard let raw = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],

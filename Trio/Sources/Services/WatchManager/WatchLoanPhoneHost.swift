@@ -85,14 +85,11 @@ final class BaseWatchLoanPhoneHost: WatchLoanPhoneHost, Injectable {
             return (cgm.exportConfiguration(), cgm.rawState["version"] as? Int)
         }
         #if targetEnvironment(simulator)
-            return (SharedDeviceConfiguration(managerIdentifier: Self.phoneReadingsCGM, asOf: now, state: [:]), nil)
+            return (SharedDeviceConfiguration(managerIdentifier: WatchLoanSnapshot.phoneReadingsCGM, asOf: now, state: [:]), nil)
         #else
             throw WatchLoanHostError.noSharedCGM
         #endif
     }
-
-    /// Names no sensor: in a simulator the watch has only this phone's readings.
-    static let phoneReadingsCGM = "PhoneReadings"
 
     // MARK: Start
 

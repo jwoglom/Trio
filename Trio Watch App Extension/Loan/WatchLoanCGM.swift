@@ -54,6 +54,9 @@ import WatchKit
             WatchLogger.shared.error(.cgm, "No CGM configuration in the grant")
             return
         }
+        #if targetEnvironment(simulator)
+            if configuration.managerIdentifier == WatchLoanSnapshot.phoneReadingsCGM { return }
+        #endif
         // the old managers go first: a new central beside one with the same restore identifier never powers on
         await retire()
         let lent = await WatchCGMHost.shared.lendSensor(for: configuration)

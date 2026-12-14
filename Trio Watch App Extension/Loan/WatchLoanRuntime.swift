@@ -27,7 +27,12 @@ import WatchKit
                 },
                 notificationsAllowed: {
                     let settings = await UNUserNotificationCenter.current().notificationSettings()
-                    return settings.authorizationStatus == .authorized && settings.timeSensitiveSetting == .enabled
+                    #if targetEnvironment(simulator)
+                        // an unsigned simulator build has no time-sensitive entitlement to enable
+                        return settings.authorizationStatus == .authorized
+                    #else
+                        return settings.authorizationStatus == .authorized && settings.timeSensitiveSetting == .enabled
+                    #endif
                 },
                 modelIdentifier: { WatchLoanRuntime.modelIdentifier },
                 appBuild: WatchLoanSnapshot.appBuild(Bundle.main.infoDictionary),
