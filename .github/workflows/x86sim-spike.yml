@@ -1,0 +1,221 @@
+# Spike: build and test Trio on a GitHub-hosted x86-64 Linux runner with x86Sim
+# (https://github.com/x86sim/x86sim). Experimental, for this fork's spike branch only.
+#
+# Stages, each reported as an annotation and in the job summary:
+#   1. Simulator: install x86Sim, fetch iOS 27.2 from Apple's public catalogue, boot one iPhone, screenshot it.
+#   2. Xcode SDK: x86Sim builds iOS apps against the SDK taken from Apple's Xcode.xip. Apple only offers that file
+#      after an Apple ID sign-in, so this workflow never downloads it from Apple. It reads a URL from the
+#      X86SIM_XCODE_XIP_URL secret; without one, stages 3-5 are skipped.
+#      Apple's Xcode license limits Xcode and its SDKs to Apple-branded hardware: get counsel's view before
+#      setting that secret (and on hosting the .xip anywhere). Not legal advice.
+#   3. Build: Trio.xcworkspace, scheme "Trio Tests", build-for-testing, through x86Sim's xcodebuild stand-in.
+#   4. Run: install Trio on the iPhone, launch it, screenshot it.
+#   5. Tests: the TrioTests target, with a JUnit file and an .xcresult bundle.
+name: x86sim spike
+
+on:
+  push:
+    branches: [x86sim-spike]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86sim-spike
+  cancel-in-progress: true
+
+env:
+  # x86Sim's own scripts and action, pinned to the commit read for this spike (2026-12-14)
+  X86SIM_REF: 9070fb2b0a0d09bf1733c6d5e441f365a127bbfd
+  X86SIM_CI_RUNTIME: 24B8117 # iOS 27.2
+  X86SIM_CI_MODEL: iPhone 17 Pro
+  X86SIM_CI_FIDELITY: fast
+  PHONE: ci-1
+  CI: "true" # Trio's SwiftFormat and Crashlytics phases skip themselves on CI
+
+jobs:
+  spike:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - name: Room and data directories
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo mkdir -p /mnt/x86sim && sudo chown "$(id -u):$(id -g)" /mnt/x86sim
+          mkdir -p /mnt/x86sim/artifacts
+          {
+            echo "X86SIM_DATA=/mnt/x86sim/data"
+            echo "X86SIM_CACHE=/mnt/x86sim/cache"
+            echo "X86SIM_SCRATCH=/mnt/x86sim/scratch"
+            echo "X86SIM_CI_DIR=$RUNNER_TEMP/x86sim-ci"
+            echo "ART=/mnt/x86sim/artifacts"
+            echo "DD=/mnt/x86sim/dd"
+          } >> "$GITHUB_ENV"
+          {
+            echo "## Runner"
+            echo '```'
+            uname -a; nproc; free -h; df -h / /mnt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=Runner::$(nproc) CPUs, $(free -g | awk '/Mem:/{print $2}') GB RAM, kernel $(uname -r), /mnt free $(df -h /mnt | awk 'NR==2{print $4}'), / free $(df -h / | awk 'NR==2{print $4}')"
+
+      - name: Check out Trio with submodules
+        uses: actions/checkout@v4
+        with:
+          path: trio
+          submodules: recursive
+
+      - name: Check out x86Sim's CI scripts
+        uses: actions/checkout@v4
+        with:
+          repository: x86sim/x86sim
+          ref: ${{ env.X86SIM_REF }}
+          path: x86sim-src
+          lfs: false
+          submodules: false
+
+      # ---- Stage 1: simulator -------------------------------------------------------------------------------
+      - name: "Stage 1: install x86Sim"
+        id: install
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          s=$(date +%s)
+          x86sim-src/ci/x86sim-ci.sh install latest
+          v=$("$X86SIM_CI_DIR/bin/x86sim" --version 2>&1 | head -1 || true)
+          echo "::notice title=Stage 1a install::PASS, x86Sim $v in $(( $(date +%s) - s ))s"
+
+      - name: "Stage 1: runtime, pre-translation, base device"
+        id: prepare
+        run: |
+          s=$(date +%s)
+          rc=0; x86sim-src/ci/x86sim-ci.sh prepare 2>&1 | tee "$ART/stage1-prepare.log" || rc=$?
+          t=$(( $(date +%s) - s ))
+          df -h /mnt | tee -a "$ART/stage1-prepare.log"
+          if [ "$rc" = 0 ]; then echo "::notice title=Stage 1b prepare::PASS in ${t}s (runtime fetch, pre-translate, first boot)"
+          else echo "::error title=Stage 1b prepare::FAIL (exit $rc) after ${t}s: $(grep -iE 'error|fail|die' "$ART/stage1-prepare.log" | tail -3 | tr '\n' ' ' | cut -c1-400)"; exit 1; fi
+
+      - name: "Stage 1: boot an iPhone and screenshot it"
+        id: boot
+        run: |
+          s=$(date +%s)
+          x86sim-src/ci/x86sim-ci.sh boot 1 | tee "$ART/stage1-boot.log"
+          x86sim --phone "$PHONE" screenshot "$ART/stage1-home.png"
+          test -s "$ART/stage1-home.png"
+          echo "::notice title=Stage 1c boot::PASS, $PHONE at its home screen in $(( $(date +%s) - s ))s, screenshot saved"
+
+      # ---- Stage 2: Xcode SDK -------------------------------------------------------------------------------
+      - name: "Stage 2: Xcode SDK"
+        id: sdk
+        if: steps.boot.outcome == 'success'
+        env:
+          XIP_URL: ${{ secrets.X86SIM_XCODE_XIP_URL }}
+        run: |
+          if [ -z "$XIP_URL" ]; then
+            echo "::warning title=Stage 2 Xcode SDK::STOPPED: no X86SIM_XCODE_XIP_URL secret. x86Sim builds need the SDK from Apple's Xcode.xip, which Apple only offers after an Apple ID sign-in. Stages 3-5 skipped."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          s=$(date +%s)
+          curl -fL --retry 3 --silent --show-error -o /mnt/x86sim/Xcode.xip "$XIP_URL"
+          rc=0
+          {
+            x86sim dev setup swift
+            x86sim dev setup sdk --xip /mnt/x86sim/Xcode.xip
+            x86sim dev setup swiftbuild
+            x86sim dev setup
+            x86sim dev status
+          } 2>&1 | tee "$ART/stage2-sdk.log" || rc=$?
+          rm -f /mnt/x86sim/Xcode.xip
+          echo "$HOME/.local/share/x86sim-dev/bin" >> "$GITHUB_PATH"
+          if [ "$rc" = 0 ]; then echo "::notice title=Stage 2 Xcode SDK::PASS in $(( $(date +%s) - s ))s"; echo "ready=true" >> "$GITHUB_OUTPUT"
+          else echo "::error title=Stage 2 Xcode SDK::FAIL: $(grep -iE 'error' "$ART/stage2-sdk.log" | tail -3 | tr '\n' ' ' | cut -c1-400)"; exit 1; fi
+
+      # ---- Stage 3: build -----------------------------------------------------------------------------------
+      - name: "Stage 3: build Trio for testing"
+        id: build
+        if: steps.sdk.outputs.ready == 'true'
+        working-directory: trio
+        run: |
+          set -o pipefail
+          s=$(date +%s)
+          xcodebuild -version | tee "$ART/stage3-build.log"
+          rc=0
+          xcodebuild -resolvePackageDependencies -workspace Trio.xcworkspace -scheme "Trio Tests" \
+            -onlyUsePackageVersionsFromResolvedFile 2>&1 | tee -a "$ART/stage3-build.log" || rc=$?
+          if [ "$rc" = 0 ]; then
+            xcodebuild build-for-testing -workspace Trio.xcworkspace -scheme "Trio Tests" \
+              -destination "platform=iOS Simulator,name=$PHONE" -derivedDataPath "$DD" \
+              -onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution \
+              -skipPackagePluginValidation -skipMacroValidation \
+              COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGN_IDENTITY="-" CODE_SIGN_STYLE=Manual \
+              DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER="" \
+              2>&1 | tee -a "$ART/stage3-build.log" || rc=$?
+          fi
+          t=$(( $(date +%s) - s ))
+          grep -nE "error:|Undefined symbol|PhaseScriptExecution failed|The following build commands failed|BUILD FAILED" "$ART/stage3-build.log" | head -40 > "$ART/stage3-first-errors.txt" || true
+          if [ "$rc" = 0 ]; then echo "::notice title=Stage 3 build::PASS in ${t}s"
+          else echo "::error title=Stage 3 build::FAIL (exit $rc) after ${t}s. First errors: $(head -5 "$ART/stage3-first-errors.txt" | tr '\n' ' ' | cut -c1-600)"; exit 1; fi
+
+      # ---- Stage 4: install, launch, screenshot -------------------------------------------------------------
+      - name: "Stage 4: install, launch and screenshot Trio"
+        id: run
+        if: steps.build.outcome == 'success'
+        run: |
+          app="$DD/Build/Products/Debug-iphonesimulator/Trio.app"
+          bid=$(python3 -c 'import plistlib,sys; print(plistlib.load(open(sys.argv[1],"rb"))["CFBundleIdentifier"])' "$app/Info.plist")
+          x86sim --phone "$PHONE" install "$app" 2>&1 | tee "$ART/stage4-run.log"
+          x86sim --phone "$PHONE" launch "$bid" 2>&1 | tee -a "$ART/stage4-run.log"
+          sleep 45
+          x86sim --phone "$PHONE" screenshot "$ART/stage4-trio.png"
+          state=$(x86sim --phone "$PHONE" app-state "$bid" 2>&1 | tee -a "$ART/stage4-run.log" | tr '\n' ' ')
+          x86sim --phone "$PHONE" logs "$bid" > "$ART/stage4-trio-app.log" 2>&1 || true
+          if echo "$state" | grep -qi 'foreground'; then echo "::notice title=Stage 4 run::PASS, Trio ($bid) in the foreground 45s after launch: $state"
+          else echo "::error title=Stage 4 run::FAIL, Trio not in the foreground 45s after launch: $(echo "$state" | cut -c1-300)"; exit 1; fi
+
+      # ---- Stage 5: unit tests ------------------------------------------------------------------------------
+      - name: "Stage 5: run the TrioTests target"
+        id: tests
+        if: steps.build.outcome == 'success'
+        run: |
+          s=$(date +%s)
+          run=$(ls "$DD"/Build/Products/*.xctestrun | head -1)
+          rc=0
+          timeout 5400 x86sim test "$PHONE" --xctestrun "$run" --only-testing TrioTests \
+            --junit "$ART/stage5-junit.xml" --result-bundle "$ART/stage5-TrioTests.xcresult" \
+            2>&1 | tee "$ART/stage5-tests.log" || rc=$?
+          t=$(( $(date +%s) - s ))
+          counts=$(python3 - "$ART/stage5-junit.xml" <<'PY' || echo "no JUnit file"
+          import sys, xml.etree.ElementTree as ET
+          r = ET.parse(sys.argv[1]).getroot()
+          suites = [r] if r.tag == "testsuite" else r.findall("testsuite")
+          n = lambda k: sum(int(s.get(k, 0)) for s in suites)
+          print(f"{n('tests')} tests, {n('failures')} failures, {n('errors')} errors, {n('skipped')} skipped")
+          PY
+          )
+          if [ "$rc" = 0 ]; then echo "::notice title=Stage 5 tests::PASS in ${t}s: $counts"
+          else echo "::error title=Stage 5 tests::exit $rc after ${t}s: $counts"; exit 1; fi
+
+      # ---- Always: collect and clean up ---------------------------------------------------------------------
+      - name: Collect device captures
+        if: always()
+        run: |
+          [ -x "$X86SIM_CI_DIR/bin/x86sim" ] || exit 0
+          x86sim-src/ci/x86sim-ci.sh collect "$ART" || true
+          df -h / /mnt > "$ART/disk.txt" || true
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: x86sim-spike
+          path: /mnt/x86sim/artifacts
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Stop devices
+        if: always()
+        run: |
+          [ -x "$X86SIM_CI_DIR/bin/x86sim" ] || exit 0
+          x86sim-src/ci/x86sim-ci.sh down || true
