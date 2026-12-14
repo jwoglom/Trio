@@ -99,11 +99,37 @@ jobs:
       - name: "Stage 1: boot an iPhone and screenshot it"
         id: boot
         run: |
+          set -o pipefail
+          # annotation text: the last lines of a file, newlines kept
+          tailnote() { tail -n "${2:-25}" "$1" 2>/dev/null | cut -c1-200 | sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g'; }
           s=$(date +%s)
-          x86sim-src/ci/x86sim-ci.sh boot 1 | tee "$ART/stage1-boot.log"
+          if x86sim-src/ci/x86sim-ci.sh boot 1 2>&1 | tee "$ART/stage1-boot.log"; then
+            how="restored from the saved base state"
+          else
+            x86sim pool status --pool ci --json > "$ART/stage1-pool-status.json" 2>&1 || true
+            free -m > "$ART/stage1-free.txt" 2>&1 || true
+            echo "::warning title=Stage 1c pool boot::FAILED after $(( $(date +%s) - s ))s. Log tail:%0A$(tailnote "$ART/stage1-boot.log")"
+            echo "::warning title=Stage 1c pool status::$(tailnote "$ART/stage1-pool-status.json" 30)%0A$(tailnote "$ART/stage1-free.txt" 3)"
+            for f in "$X86SIM_SCRATCH"/launcher-boot-*.log; do
+              [ -f "$f" ] && echo "::warning title=Stage 1c $(basename "$f")::$(tailnote "$f" 30)"
+            done
+            x86sim-src/ci/x86sim-ci.sh down --delete >/dev/null 2>&1 || true
+            # second try: a fresh device booted cold, not restored
+            s=$(date +%s)
+            x86sim device create --model "$X86SIM_CI_MODEL" "$PHONE" 2>&1 | tee -a "$ART/stage1-cold.log"
+            x86sim fidelity "$PHONE" "$X86SIM_CI_FIDELITY" 2>&1 | tee -a "$ART/stage1-cold.log"
+            x86sim start "$PHONE" --wait 120 2>&1 | tee -a "$ART/stage1-cold.log" || true
+            if ! timeout 960 x86sim --phone "$PHONE" wait home 900 2>&1 | tee -a "$ART/stage1-cold.log"; then
+              echo "::error title=Stage 1c cold boot::FAILED after $(( $(date +%s) - s ))s. Log tail:%0A$(tailnote "$ART/stage1-cold.log")"
+              f="$X86SIM_SCRATCH/launcher-boot-$PHONE.log"
+              [ -f "$f" ] && echo "::error title=Stage 1c launcher-boot-$PHONE.log::$(tailnote "$f" 30)"
+              exit 1
+            fi
+            how="booted cold (the restore from the saved state failed)"
+          fi
           x86sim --phone "$PHONE" screenshot "$ART/stage1-home.png"
           test -s "$ART/stage1-home.png"
-          echo "::notice title=Stage 1c boot::PASS, $PHONE at its home screen in $(( $(date +%s) - s ))s, screenshot saved"
+          echo "::notice title=Stage 1c boot::PASS, $PHONE at its home screen in $(( $(date +%s) - s ))s, $how, screenshot saved"
 
       # ---- Stage 2: Xcode SDK -------------------------------------------------------------------------------
       - name: "Stage 2: Xcode SDK"
