@@ -15,7 +15,10 @@ extension BaseWatchManager: WatchLoanTransport {
         }
         let asked = Date()
         Task {
-            let answer = await coordinator.statusAnswer()
+            var answer = await coordinator.statusAnswer()
+            #if targetEnvironment(simulator)
+                if let readings = await coordinator.readingsAnswer() { answer[WatchLoanWireKey.phoneReadings] = readings }
+            #endif
             replyHandler(answer)
             let epoch = (answer[WatchLoanWireKey.phoneEpoch] as? NSNumber).map { "\($0.int64Value)" } ?? "none"
             info(.watch, "Watch loan status query answered in \(Int(Date().timeIntervalSince(asked) * 1000)) ms, epoch \(epoch)")

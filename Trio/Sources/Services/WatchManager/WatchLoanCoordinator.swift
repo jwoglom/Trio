@@ -237,6 +237,15 @@ actor WatchLoanCoordinator {
         state.epoch.map { [WatchLoanWireKey.phoneEpoch: NSNumber(value: $0)] } ?? [:]
     }
 
+    #if targetEnvironment(simulator)
+        /// A paired simulator's phone delivered nothing it queued for the watch, so the watch asks for the readings.
+        func readingsAnswer() async -> Data? {
+            guard case let .lent(epoch) = state else { return nil }
+            let readings = await host.recentGlucose()
+            return try? WatchLoanPhoneReadings(epoch: epoch, readings: readings).encoded()
+        }
+    #endif
+
     // MARK: - Transport in
 
     func receive(_ payload: [String: Any]) async {

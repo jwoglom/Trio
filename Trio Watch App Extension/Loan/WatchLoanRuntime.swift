@@ -53,6 +53,14 @@ import WatchKit
                 .lifecycle,
                 "Trio on Watch host started \(WKApplication.shared().applicationState == .background ? "in the background (system relaunch)" : "in front"), model \(modelIdentifier ?? "unknown"), watchOS \(WKInterfaceDevice.current().systemVersion), battery \(Int(max(0, WKInterfaceDevice.current().batteryLevel) * 100)) %"
             )
+            #if targetEnvironment(simulator)
+                Task {
+                    while true {
+                        try? await Task.sleep(nanoseconds: 30 * 1_000_000_000)
+                        await created.pullPhoneReadings()
+                    }
+                }
+            #endif
             Task {
                 await created.relaunch()
                 // a loan that ended while the app was gone left the sensor lent

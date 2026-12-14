@@ -914,6 +914,32 @@ final class NoBackgroundActivity: LoanBackgroundActivity {
         }
     }
 
+    #if targetEnvironment(simulator)
+        /// A simulator has no sensor, and its phone delivered nothing it queued for the watch: ask for the readings.
+        func pullPhoneReadings() async {
+            await loaded.value
+            guard readsGlucose else { return }
+            let envelope = WatchLoanEnvelope(
+                protocolVersion: WatchLoanEnvelope.currentProtocolVersion,
+                messageID: UUID(),
+                sentAt: env.now(),
+                message: WatchLoanMessage(epoch: state.epoch, kind: .statusQuery)
+            )
+            guard let data = try? WatchLoanWire.encode(envelope) else { return }
+            let timeout = env.phoneAnswerTimeout
+            let readings = await withCheckedContinuation { (done: CheckedContinuation<Data?, Never>) in
+                let once = ResumeOnce(done)
+                let sent = env.transport.sendLive([WatchLoanWireKey.message: data]) { reply in
+                    once.resume(reply[WatchLoanWireKey.phoneReadings] as? Data)
+                }
+                guard sent else { return once.resume(nil) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { once.resume(nil) }
+            }
+            guard let readings else { return }
+            await receive([WatchLoanWireKey.phoneReadings: readings])
+        }
+    #endif
+
     // MARK: - Logging
 
     static func describe(_ state: WatchLoanState) -> String {
