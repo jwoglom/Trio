@@ -35,7 +35,15 @@ extension BaseWatchManager: WatchLoanTransport {
     var isReachable: Bool { session?.isReachable ?? false }
 
     func sendLive(_ payload: [String: Any], failed: ((Error) -> Void)?) -> Bool {
-        guard let session, session.activationState == .activated, session.isReachable else { return false }
+        guard let session, session.activationState == .activated else { return false }
+        #if targetEnvironment(simulator)
+            // A paired simulator's phone reads the watch as unreachable with its app in front, and still delivers queued transfers at once.
+            if !session.isReachable {
+                session.transferUserInfo(payload)
+                return true
+            }
+        #endif
+        guard session.isReachable else { return false }
         session.sendMessage(payload, replyHandler: nil) { error in
             warning(.watch, "Sending a watch loan message failed", error: error)
             failed?(error)
