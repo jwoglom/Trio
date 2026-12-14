@@ -176,7 +176,10 @@ struct ComplicationModel {
     }
 
     /// The slash tells red from green without color.
-    var loopSymbol: String { loopFreshness == .overdue ? "iphone.slash" : "iphone" }
+    var loopSymbol: String {
+        let device = displayedState.loopsOnWatch == true ? "applewatch" : "iphone"
+        return loopFreshness == .overdue ? device + ".slash" : device
+    }
 
     var loopTimeText: String {
         guard let time = displayedState.loopTime(at: referenceDate) else { return ComplicationState.missingValue }
@@ -279,8 +282,6 @@ struct ComplicationCircularContent: View {
 
     private var loop: some View {
         VStack(spacing: 0) {
-            Text("Loop")
-                .font(.system(size: 9, weight: .semibold))
             Image(systemName: model.loopSymbol)
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(model.loopColor)

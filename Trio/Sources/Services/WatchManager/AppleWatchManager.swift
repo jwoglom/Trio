@@ -47,6 +47,7 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
     @Injected() private var bolusSafetyValidator: BolusSafetyValidator!
     @Injected() private var iobService: IOBService!
     @Injected() private var notificationsManager: UserNotificationsManager!
+    @Injected() var watchLoanCoordinator: WatchLoanCoordinator!
     @Injected() private var fetchGlucoseManager: FetchGlucoseManager!
     @Injected() private var keychain: Keychain!
 
@@ -56,6 +57,11 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
     private var highGlucose: Decimal = 180.0
     private var activeBolusAmount: Double = 0.0
     private var lastComplicationTransferDate: Date = .distantPast
+    /// Trio on Watch allows every action until its interplay with the Watch Usage Mode is settled
+    @Protected private var isTrioOnWatchActive = false
+    private var watchUsageMode: WatchUsageMode {
+        isTrioOnWatchActive ? .companion : settingsManager.settings.watchUsageMode
+    }
 
     // Queue for handling Core Data change notifications
     private let queue = DispatchQueue(label: "BaseWatchManagerManager.queue", qos: .utility)
@@ -86,6 +92,13 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
         broadcaster.register(SettingsObserver.self, observer: self)
         broadcaster.register(PumpSettingsObserver.self, observer: self)
         broadcaster.register(SnoozeObserver.self, observer: self)
+        Foundation.NotificationCenter.default
+            .addObserver(forName: .trioOnWatchModeDidChange, object: nil, queue: nil) { [weak self] note in
+                let isActive = note.userInfo?["mode"] as? LiveActivityAttributes.WatchMode != nil
+                guard let self, isActive != self.isTrioOnWatchActive else { return }
+                self.isTrioOnWatchActive = isActive
+                self.scheduleWatchStatePush()
+            }
 
         // Observer for OrefDetermination and adjustments
         coreDataPublisher =
@@ -231,12 +244,25 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
             let tempTargetPresetObjects: [TempTargetStored] = try await CoreDataStack.shared
                 .getNSManagedObject(with: tempTargetPresetIds, context: context)
 
+            let markers = await fetchChartMarkers()
+            let iobCobSeries = await fetchIobCobSeries()
+
             let watchState: WatchState = await context.perform {
                 var watchState = WatchState(date: Date())
                 // Set first so the early return without recent glucose carries the mode too
-                watchState.watchUsageMode = self.settingsManager.settings.watchUsageMode
+                watchState.watchUsageMode = self.watchUsageMode
                 watchState.snoozeUntilDate = UserDefaults.standard
                     .object(forKey: "UserNotificationsManager.snoozeUntilDate") as? Date ?? .distantPast
+
+                watchState.chartBoluses = markers.boluses.map(\.time)
+                watchState.chartSMBs = markers.smbs.map(\.time)
+                watchState.chartCarbs = markers.carbs.map(\.time)
+                watchState.chartBolusAmounts = markers.boluses.map(\.amount)
+                watchState.chartSMBAmounts = markers.smbs.map(\.amount)
+                watchState.chartCarbAmounts = markers.carbs.map(\.amount)
+                watchState.chartIobCobDates = iobCobSeries.dates
+                watchState.chartIob = iobCobSeries.iob
+                watchState.chartCob = iobCobSeries.cob
 
                 // Set lastLoopDate
                 let lastLoopMinutes = Int((Date().timeIntervalSince(self.apsManager.lastLoopDate) - 30) / 60) + 1
@@ -526,6 +552,87 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
         }
     }
 
+    typealias ChartMarker = (time: TimeInterval, amount: Double)
+
+    /// Boluses, SMBs and carb entries of the last 24 h, times and amounts, for the watch chart's markers.
+    private func fetchChartMarkers() async -> (boluses: [ChartMarker], smbs: [ChartMarker], carbs: [ChartMarker]) {
+        let since = Date().addingTimeInterval(-24 * 60 * 60)
+        do {
+            let bolusContext = CoreDataStack.shared.newTaskContext()
+            bolusContext.name = "fetchTreatmentMarkerBoluses"
+            let bolusResults = try await CoreDataStack.shared.fetchEntitiesAsync(
+                ofType: PumpEventStored.self,
+                onContext: bolusContext,
+                predicate: NSPredicate(format: "timestamp >= %@ AND bolus != nil", since as NSDate),
+                key: "timestamp",
+                ascending: true,
+                relationshipKeyPathsForPrefetching: ["bolus"]
+            )
+            let (boluses, smbs): ([ChartMarker], [ChartMarker]) = try await bolusContext.perform {
+                guard let events = bolusResults as? [PumpEventStored] else {
+                    throw CoreDataError.fetchError(function: #function, file: #file)
+                }
+                var boluses: [ChartMarker] = []
+                var smbs: [ChartMarker] = []
+                for event in events {
+                    guard let timestamp = event.timestamp, let bolus = event.bolus else { continue }
+                    let marker = (timestamp.timeIntervalSince1970, bolus.amount?.doubleValue ?? 0)
+                    if bolus.isSMB {
+                        smbs.append(marker)
+                    } else if !bolus.isExternal {
+                        boluses.append(marker)
+                    }
+                }
+                return (boluses, smbs)
+            }
+
+            let carbContext = CoreDataStack.shared.newTaskContext()
+            carbContext.name = "fetchTreatmentMarkerCarbs"
+            let carbResults = try await CoreDataStack.shared.fetchEntitiesAsync(
+                ofType: CarbEntryStored.self,
+                onContext: carbContext,
+                predicate: NSPredicate.carbsForChart(since: since),
+                key: "date",
+                ascending: true
+            )
+            let carbs: [ChartMarker] = try await carbContext.perform {
+                guard let entries = carbResults as? [CarbEntryStored] else {
+                    throw CoreDataError.fetchError(function: #function, file: #file)
+                }
+                return entries.compactMap { entry in entry.date.map { ($0.timeIntervalSince1970, entry.carbs) } }
+            }
+            return (boluses, smbs, carbs)
+        } catch {
+            warning(.watch, "Fetching the watch chart's treatment markers failed", error: error)
+            return ([], [], [])
+        }
+    }
+
+    /// Each loop's IOB and COB of the last 24 h, as the phone's IOB/COB chart reads them, for the watch chart's scrub line.
+    private func fetchIobCobSeries() async -> (dates: [TimeInterval], iob: [Double], cob: [Double]) {
+        let context = CoreDataStack.shared.newTaskContext()
+        context.name = "fetchWatchChartIobCob"
+        let request = NSFetchRequest<OrefDetermination>(entityName: "OrefDetermination")
+        request.predicate = NSPredicate.determinationsForCobIobCharts(since: Date().addingTimeInterval(-24 * 60 * 60))
+        request.sortDescriptors = [NSSortDescriptor(keyPath: \OrefDetermination.deliverAt, ascending: true)]
+        return await context.perform {
+            var dates: [TimeInterval] = []
+            var iob: [Double] = []
+            var cob: [Double] = []
+            do {
+                for determination in try context.fetch(request) {
+                    guard let date = determination.deliverAt else { continue }
+                    dates.append(date.timeIntervalSince1970)
+                    iob.append(determination.iob?.doubleValue ?? 0)
+                    cob.append(Double(determination.cob))
+                }
+            } catch {
+                warning(.watch, "Fetching the watch chart's IOB and COB failed", error: error)
+            }
+            return (dates, iob, cob)
+        }
+    }
+
     /// Fetches last pump event that is a non-external bolus from CoreData
     /// - Returns: NSManagedObjectIDs for last bolus
     func fetchLastBolus() async throws -> NSManagedObjectID? {
@@ -645,6 +752,15 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
         }
 
         dictionary[WatchMessageKeys.forecastData] = forecastData
+        dictionary[WatchMessageKeys.chartBoluses] = state.chartBoluses
+        dictionary[WatchMessageKeys.chartSMBs] = state.chartSMBs
+        dictionary[WatchMessageKeys.chartCarbs] = state.chartCarbs
+        dictionary[WatchMessageKeys.chartBolusAmounts] = state.chartBolusAmounts
+        dictionary[WatchMessageKeys.chartSMBAmounts] = state.chartSMBAmounts
+        dictionary[WatchMessageKeys.chartCarbAmounts] = state.chartCarbAmounts
+        dictionary[WatchMessageKeys.chartIobCobDates] = state.chartIobCobDates
+        dictionary[WatchMessageKeys.chartIob] = state.chartIob
+        dictionary[WatchMessageKeys.chartCob] = state.chartCob
 
         dictionary[WatchMessageKeys.useCriticalAlertsWatch] = state.useCriticalAlertsWatch
         dictionary[WatchMessageKeys.watchBatteryToNightscout] = state.watchBatteryToNightscout
@@ -782,6 +898,13 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
         didReceiveMessage message: [String: Any],
         replyHandler: @escaping ([String: Any]) -> Void
     ) {
+        if WatchLoanStartFacts.isQuery(message) {
+            return answerStartFactsQuery(replyHandler)
+        }
+        if WatchLoanWireKey.isStatusQuery(message) {
+            return answerLoanStatusQuery(replyHandler)
+        }
+
         guard let requestWatchUpdate = message[WatchMessageKeys.requestWatchUpdate] as? String,
               requestWatchUpdate == WatchMessageKeys.watchState
         else {
@@ -815,6 +938,11 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
         if let logs = message["watchLogs"] as? String {
             WatchLogIngest.legacyRecords(from: logs).forEach(TrioLogger.sink.accept)
             if message.count == 1 { return }
+        }
+
+        if WatchLoanWireKey.isLoanPayload(message) {
+            forwardLoanPayload(message)
+            return
         }
 
         Task { @MainActor [weak self] in
@@ -961,6 +1089,11 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
             WatchLogIngest.legacyRecords(from: logs).forEach(TrioLogger.sink.accept)
         }
 
+        if WatchLoanWireKey.isLoanPayload(userInfo) {
+            forwardLoanPayload(userInfo)
+            return
+        }
+
         if let snoozeMinutes = userInfo[WatchMessageKeys.snoozeDuration] as? Int {
             info(.watch, "Watch requested alert snooze for \(snoozeMinutes) min")
             Task { @MainActor [weak self] in
@@ -996,7 +1129,7 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
     /// Checks the Watch Usage Mode before a watch action runs and rejects the request if it is not allowed.
     /// Every handler for an action requested by the Watch must call this first, naming the permission it needs.
     private func isWatchActionAllowed(_ permission: KeyPath<WatchUsageMode, Bool>, action: String) -> Bool {
-        let mode = settingsManager.settings.watchUsageMode
+        let mode = watchUsageMode
         guard mode[keyPath: permission] else {
             info(.watch, "Rejected watch \(action) request in watch usage mode \(mode.rawValue)")
             sendAcknowledgment(toWatch: false, message: WatchUsageMode.notAllowedMessage, ackCode: .genericFailure)

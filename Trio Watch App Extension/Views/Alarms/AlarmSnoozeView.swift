@@ -10,8 +10,11 @@ struct AlarmSnoozeView: View {
             // measure from now, so calculation is not based off stale tick date
             // cf. https://github.com/nightscout/Trio/issues/1381
             let now = max(context.date, Date())
-            let isSnoozed = state.snoozeUntilDate > now
-            let remainingMinutes = max(Int(ceil(state.snoozeUntilDate.timeIntervalSince(now) / 60)), 0)
+            // while Trio on Watch reads the sensor, the watch's own alarms are what this page snoozes
+            let watchSnooze = TrioOnWatchSource.snoozedUntil
+            let snoozeUntil = watchSnooze ?? state.snoozeUntilDate
+            let isSnoozed = snoozeUntil > now
+            let remainingMinutes = max(Int(ceil(snoozeUntil.timeIntervalSince(now) / 60)), 0)
 
             VStack {
                 Button {
@@ -36,22 +39,22 @@ struct AlarmSnoozeView: View {
 
                 Spacer()
 
-                Text(
-                    isSnoozed
-                        ? String(
-                            format: String(localized: "Snoozed until %@"),
-                            state.snoozeUntilDate.formatted(date: .omitted, time: .shortened)
-                        )
-                        : String(localized: "Alarms active")
-                )
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+                Text(statusText(isSnoozed: isSnoozed, until: snoozeUntil, watchOwnsAlarms: watchSnooze != nil))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
 
                 Spacer()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text("Alarms"))
+            .accessibilityLabel(Text(
+                watchSnooze != nil ? String(
+                    localized: "Watch alarms",
+                    comment: "Accessibility: watch snooze page while Trio on Watch runs"
+                ) :
+                    String(localized: "Alarms")
+            ))
             .accessibilityValue(Text(
                 isSnoozed
                     ? String(
@@ -70,6 +73,24 @@ struct AlarmSnoozeView: View {
             }
         }
     }
+
+    /// One line: while Trio on Watch reads the sensor, it names the watch's own alarms.
+    private func statusText(isSnoozed: Bool, until: Date, watchOwnsAlarms: Bool) -> String {
+        let time = until.formatted(date: .omitted, time: .shortened)
+        switch (watchOwnsAlarms, isSnoozed) {
+        case (true, true):
+            return String(
+                format: String(localized: "Watch alarms snoozed until %@", comment: "Watch snooze page while Trio on Watch runs"),
+                time
+            )
+        case (true, false):
+            return String(localized: "Watch alarms on", comment: "Watch snooze page while Trio on Watch runs")
+        case (false, true):
+            return String(format: String(localized: "Snoozed until %@"), time)
+        case (false, false):
+            return String(localized: "Alarms active")
+        }
+    }
 }
 
 struct AlarmSnoozeOptionsView: View {
@@ -79,9 +100,9 @@ struct AlarmSnoozeOptionsView: View {
     var body: some View {
         NavigationView {
             List {
-                if state.snoozeUntilDate > Date() {
+                if (TrioOnWatchSource.snoozedUntil ?? state.snoozeUntilDate) > Date() {
                     Button {
-                        state.sendSnoozeRequest(minutes: 0)
+                        snooze(minutes: 0)
                         onDismiss()
                     } label: {
                         HStack(spacing: 8) {
@@ -98,12 +119,20 @@ struct AlarmSnoozeOptionsView: View {
 
                 ForEach(NotificationResponseAction.allCases, id: \.self) { action in
                     Button(action.localizedTitle) {
-                        state.sendSnoozeRequest(minutes: action.minutes)
+                        snooze(minutes: action.minutes)
                         onDismiss()
                     }
                 }
             }
             .navigationTitle("Snooze Alerts")
         }
+    }
+
+    /// The watch's own alarms while Trio on Watch reads the sensor (G-M8), and the iPhone's either way.
+    private func snooze(minutes: Int) {
+        if let host = WatchLoanRuntime.host, host.ownsGlucoseAlarms {
+            host.snoozeAlarms(minutes: minutes)
+        }
+        state.sendSnoozeRequest(minutes: minutes)
     }
 }

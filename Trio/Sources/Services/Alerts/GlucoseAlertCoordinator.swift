@@ -21,6 +21,7 @@ import Swinject
 /// Throttling + snooze are inherited from `TrioAlertManager.issueAlert`. The
 /// coordinator additionally tracks per-alarm firing state so it can retract
 /// the alert when the condition recovers (no flap-spam).
+/// Which alarms fire or retract is decided by `GlucoseAlarmEvaluation`.
 final class GlucoseAlertCoordinator: Injectable {
     @Injected() private var broadcaster: Broadcaster!
     @Injected() private var glucoseStorage: GlucoseStorage!
@@ -28,127 +29,15 @@ final class GlucoseAlertCoordinator: Injectable {
     @Injected() private var settingsManager: SettingsManager!
     @Injected() private var fetchGlucoseManager: FetchGlucoseManager!
 
-    private let evaluationQueue = DispatchQueue(label: "GlucoseAlertCoordinator.queue")
+    let evaluationQueue = DispatchQueue(label: "GlucoseAlertCoordinator.queue")
     private var firingAlertIDs: Set<UUID> = []
     private var subscriptions = Set<AnyCancellable>()
-    @SyncAccess private var alertsSnapshot: [GlucoseAlert] = []
-    @SyncAccess private var configurationSnapshot = GlucoseAlertConfiguration()
-
-    /// 5 mg/dL recovery margin before we retract a fired alert. Prevents flap
-    /// at the threshold boundary.
-    static let recoveryMarginMgDL: Decimal = 5
-
-    /// Pure breach predicate. Low family (low/urgentLow/forecastedLow) breaches
-    /// when the value is at or below threshold; high breaches at or above.
-    /// `carbsRequired` is determination-driven and evaluated separately.
-    /// Extracted for unit testing — the instance evaluators call through here.
-    static func breached(type: GlucoseAlertType, latestMgDL: Decimal, thresholdMgDL: Decimal) -> Bool {
-        switch type {
-        case .forecastedLow,
-             .low,
-             .urgentLow:
-            return latestMgDL <= thresholdMgDL
-        case .high:
-            return latestMgDL >= thresholdMgDL
-        case .carbsRequired,
-             .fallingFast,
-             .risingFast:
-            return false
-        }
-    }
-
-    /// Pure retract predicate. A fired low-family alert retracts once the value
-    /// recovers to threshold + margin; a high alert once it falls to
-    /// threshold - margin. Extracted for unit testing.
-    static func shouldRetract(
-        type: GlucoseAlertType,
-        latestMgDL: Decimal,
-        thresholdMgDL: Decimal,
-        recoveryMarginMgDL: Decimal = recoveryMarginMgDL
-    ) -> Bool {
-        switch type {
-        case .forecastedLow,
-             .low,
-             .urgentLow:
-            return latestMgDL >= thresholdMgDL + recoveryMarginMgDL
-        case .high:
-            return latestMgDL <= thresholdMgDL - recoveryMarginMgDL
-        case .carbsRequired,
-             .fallingFast,
-             .risingFast:
-            return false
-        }
-    }
-
-    /// Window the rate is measured over, ending at the latest reading.
-    static let rateWindow: TimeInterval = 15 * 60
-    /// Shortest span the rate is computed over. Rejects single-reading jumps.
-    static let minimumRateSpan: TimeInterval = 10 * 60
-    /// 5 mg/dL per 5 minutes recovery margin before a fired rate alert retracts.
-    static let rateRecoveryMarginMgDLPer5Minutes: Decimal = 5
-
-    /// Glucose rate of change in mg/dL per 5 minutes (negative = falling) between the
-    /// newest reading and the oldest one within `rateWindow` of it. Nil with
-    /// fewer than 3 readings, a span under `minimumRateSpan`, or when the
-    /// latest reading no longer moves in the rate's direction. `readings` is
-    /// newest first.
-    static func rateMgDLPer5Minutes(readings: [(date: Date, glucose: Decimal)]) -> Decimal? {
-        guard let newest = readings.first else { return nil }
-        let windowed = readings.filter { newest.date.timeIntervalSince($0.date) <= rateWindow }
-        guard windowed.count >= 3, let oldest = windowed.last else { return nil }
-        let span = newest.date.timeIntervalSince(oldest.date)
-        guard span >= minimumRateSpan else { return nil }
-        let rate = (newest.glucose - oldest.glucose) / Decimal(span / (5 * 60))
-        let latestDelta = windowed[0].glucose - windowed[1].glucose
-        guard rate != 0, latestDelta != 0, (rate > 0) == (latestDelta > 0) else { return nil }
-        return rate
-    }
-
-    /// Falling Fast breaches at or below -threshold while glucose is at or
-    /// below its limit, Rising Fast at or above threshold while glucose is at
-    /// or above its limit. Level-driven types never breach here.
-    static func rateBreached(
-        type: GlucoseAlertType,
-        rateMgDLPer5Minutes: Decimal?,
-        thresholdMgDLPer5Minutes: Decimal,
-        latestMgDL: Decimal,
-        glucoseLimitMgDL: Decimal?
-    ) -> Bool {
-        guard let rateMgDLPer5Minutes else { return false }
-        switch type {
-        case .fallingFast:
-            return rateMgDLPer5Minutes <= -thresholdMgDLPer5Minutes && latestMgDL <= (glucoseLimitMgDL ?? latestMgDL)
-        case .risingFast:
-            return rateMgDLPer5Minutes >= thresholdMgDLPer5Minutes && latestMgDL >= (glucoseLimitMgDL ?? latestMgDL)
-        default: return false
-        }
-    }
-
-    /// Retracts once the rate slows by the margin, or can no longer be
-    /// computed.
-    static func rateShouldRetract(
-        type: GlucoseAlertType,
-        rateMgDLPer5Minutes: Decimal?,
-        thresholdMgDLPer5Minutes: Decimal
-    ) -> Bool {
-        guard let rateMgDLPer5Minutes else { return true }
-        switch type {
-        case .fallingFast: return rateMgDLPer5Minutes > -thresholdMgDLPer5Minutes + rateRecoveryMarginMgDLPer5Minutes
-        case .risingFast: return rateMgDLPer5Minutes < thresholdMgDLPer5Minutes - rateRecoveryMarginMgDLPer5Minutes
-        default: return false
-        }
-    }
+    @SyncAccess var alertsSnapshot: [GlucoseAlert] = []
+    @SyncAccess var configurationSnapshot = GlucoseAlertConfiguration()
 
     static func alarmsToRetractWhenCGMOwnsAlerts(firing: Set<UUID>, in alarms: [GlucoseAlert]) -> [GlucoseAlert] {
         alarms.filter { firing.contains($0.id) && $0.type.isReadingDriven }
     }
-
-    /// Readings older than this are considered stale and won't drive new
-    /// alarms — matches `APSManager`'s loop-input freshness gate (12 min,
-    /// allowing for one missed CGM transmission on a 5-min schedule).
-    /// Without this gate, force-quitting the app and reopening it after a
-    /// CGM blackout could fire an alarm based on a 19-min-old reading.
-    private static let readingFreshnessWindow: TimeInterval = 12 * 60
 
     /// Suppresses evaluations for a short window after launch. `firingAlertIDs`
     /// isn't persisted across relaunches, so without this quiet window the
@@ -157,7 +46,7 @@ final class GlucoseAlertCoordinator: Injectable {
     /// notification (5-min window), but the in-app banner can re-pop. Skipping
     /// the first ~30s lets the picture settle.
     private static let launchQuietWindow: TimeInterval = 30
-    private let launchedAt = Date()
+    private let launchedAt: Date
     private var isInLaunchQuietWindow: Bool {
         Date().timeIntervalSince(launchedAt) < Self.launchQuietWindow
     }
@@ -170,7 +59,8 @@ final class GlucoseAlertCoordinator: Injectable {
         )
     }
 
-    init(resolver: Resolver) {
+    init(resolver: Resolver, launchedAt: Date = Date()) {
+        self.launchedAt = launchedAt
         injectServices(resolver)
         let store = GlucoseAlertsStore.shared
         alertsSnapshot = store.alerts
@@ -203,9 +93,9 @@ final class GlucoseAlertCoordinator: Injectable {
         }
         let readings = await fetchRecentReadings()
         guard let latest = readings.first,
-              Date().timeIntervalSince(latest.date) <= Self.readingFreshnessWindow
+              Date().timeIntervalSince(latest.date) <= GlucoseAlarmEvaluation.readingFreshnessWindow
         else { return }
-        let rate = Self.rateMgDLPer5Minutes(
+        let rate = GlucoseAlarmEvaluation.rateMgDLPer5Minutes(
             readings: readings.filter { !$0.isManual }.map { (date: $0.date, glucose: $0.glucose) }
         )
         let snapshot = alertsSnapshot
@@ -222,7 +112,7 @@ final class GlucoseAlertCoordinator: Injectable {
         }
     }
 
-    private func applyReadingBasedEvaluation(
+    func applyReadingBasedEvaluation(
         latestValue: Decimal,
         rateMgDLPer5Minutes: Decimal?,
         snapshot: [GlucoseAlert],
@@ -230,96 +120,15 @@ final class GlucoseAlertCoordinator: Injectable {
         now: Date
     ) {
         dispatchPrecondition(condition: .onQueue(evaluationQueue))
-        // Iterate in type priority order so we can suppress lesser low-family
-        // alarms when a more severe one is firing (urgent low > low). Without
-        // this, glucose=60 with both urgent-low (54) AND low (70) configured
-        // would surface two in-app alerts for the same low event. Falling
-        // Fast is likewise suppressed while either low alarm is firing, and
-        // Rising Fast while High is.
-        let sorted = snapshot.sorted { $0.type.priority < $1.type.priority }
-        var urgentLowFiring = false
-        var lowFiring = false
-        var highFiring = false
-        for alarm in sorted where alarm.type.isReadingDriven {
-            if alarm.type == .low, urgentLowFiring {
-                retractIfFiring(alarm)
-                continue
-            }
-            if alarm.type == .fallingFast, urgentLowFiring || lowFiring {
-                retractIfFiring(alarm)
-                continue
-            }
-            if alarm.type == .risingFast, highFiring {
-                retractIfFiring(alarm)
-                continue
-            }
-            evaluateReadingBased(
-                alarm,
-                latestMgDL: latestValue,
-                rateMgDLPer5Minutes: rateMgDLPer5Minutes,
-                now: now,
-                configuration: configuration
-            )
-            if alarm.type == .urgentLow, firingAlertIDs.contains(alarm.id) {
-                urgentLowFiring = true
-            }
-            if alarm.type == .low, firingAlertIDs.contains(alarm.id) {
-                lowFiring = true
-            }
-            if alarm.type == .high, firingAlertIDs.contains(alarm.id) {
-                highFiring = true
-            }
-        }
-    }
-
-    private func evaluateReadingBased(
-        _ alarm: GlucoseAlert,
-        latestMgDL: Decimal,
-        rateMgDLPer5Minutes: Decimal?,
-        now: Date,
-        configuration: GlucoseAlertConfiguration
-    ) {
-        guard alarm.shouldEvaluate, !isAlarmSnoozed(alarm, at: now),
-              isActive(alarm, at: now, configuration: configuration)
-        else {
-            retractIfFiring(alarm)
-            return
-        }
-
-        if alarm.type == .forecastedLow {
-            return // handled via determinationDidUpdate
-        }
-        if alarm.type.isRateDriven {
-            if Self.rateBreached(
-                type: alarm.type,
-                rateMgDLPer5Minutes: rateMgDLPer5Minutes,
-                thresholdMgDLPer5Minutes: alarm.thresholdMgDL,
-                latestMgDL: latestMgDL,
-                glucoseLimitMgDL: alarm.glucoseLimitMgDL
-            ) {
-                fireIfNeeded(alarm, valueMgDL: latestMgDL)
-            } else if firingAlertIDs.contains(alarm.id),
-                      Self.rateShouldRetract(
-                          type: alarm.type,
-                          rateMgDLPer5Minutes: rateMgDLPer5Minutes,
-                          thresholdMgDLPer5Minutes: alarm.thresholdMgDL
-                      )
-            {
-                retractIfFiring(alarm)
-            }
-            return
-        }
-        let breached = Self.breached(
-            type: alarm.type,
-            latestMgDL: latestMgDL,
-            thresholdMgDL: alarm.thresholdMgDL
-        )
-
-        if breached {
-            fireIfNeeded(alarm, valueMgDL: latestMgDL)
-        } else if shouldRetract(alarm, latestMgDL: latestMgDL) {
-            retractIfFiring(alarm)
-        }
+        apply(GlucoseAlarmEvaluation.evaluateReading(
+            latestMgDL: latestValue,
+            rateMgDLPer5Minutes: rateMgDLPer5Minutes,
+            alarms: snapshot,
+            configuration: configuration,
+            firing: &firingAlertIDs,
+            now: now,
+            timeZone: TimeZone.current
+        ))
     }
 
     // MARK: - Forecast-based evaluation
@@ -332,46 +141,14 @@ final class GlucoseAlertCoordinator: Injectable {
         // `evaluateCarbsRequired`, and it matches what the settings screen
         // shows the user — only reading-driven types move into the
         // "Handled by CGM App" section.
-        let snapshot = alertsSnapshot
-        let configuration = configurationSnapshot
-        let now = Date()
-
-        // Suppress forecasted-low if any urgent-low or low alarm is already
-        // firing — the forecast came true (or worse), no point preempting
-        // it with a second alert.
-        let lowFamilyFiring = snapshot.contains { alarm in
-            (alarm.type == .urgentLow || alarm.type == .low)
-                && firingAlertIDs.contains(alarm.id)
-        }
-
-        for alarm in snapshot where alarm.type == .forecastedLow {
-            if lowFamilyFiring {
-                retractIfFiring(alarm)
-                continue
-            }
-            evaluateForecastBased(alarm, determination: determination, now: now, configuration: configuration)
-        }
-    }
-
-    private func evaluateForecastBased(
-        _ alarm: GlucoseAlert,
-        determination: Determination,
-        now: Date,
-        configuration: GlucoseAlertConfiguration
-    ) {
-        guard alarm.shouldEvaluate, !isAlarmSnoozed(alarm, at: now),
-              isActive(alarm, at: now, configuration: configuration),
-              let result = ForecastedGlucoseEvaluator.evaluate(determination: determination)
-        else {
-            retractIfFiring(alarm)
-            return
-        }
-
-        if result.predictedGlucose <= alarm.thresholdMgDL {
-            fireIfNeeded(alarm, valueMgDL: result.predictedGlucose)
-        } else if shouldRetract(alarm, latestMgDL: result.predictedGlucose) {
-            retractIfFiring(alarm)
-        }
+        apply(GlucoseAlarmEvaluation.evaluateForecast(
+            determination,
+            alarms: alertsSnapshot,
+            configuration: configurationSnapshot,
+            firing: &firingAlertIDs,
+            now: Date(),
+            timeZone: TimeZone.current
+        ))
     }
 
     // MARK: - Carbs-required evaluation
@@ -383,24 +160,14 @@ final class GlucoseAlertCoordinator: Injectable {
     /// threshold alarm for active interruption.
     private func evaluateCarbsRequired(_ determination: Determination) {
         guard !isInLaunchQuietWindow else { return }
-        let snapshot = alertsSnapshot
-        let configuration = configurationSnapshot
-        let now = Date()
-        let carbsReq: Decimal? = determination.carbsReq
-
-        for alarm in snapshot where alarm.type == .carbsRequired {
-            guard alarm.shouldEvaluate, !isAlarmSnoozed(alarm, at: now),
-                  isActive(alarm, at: now, configuration: configuration)
-            else {
-                retractIfFiring(alarm)
-                continue
-            }
-            guard let carbs = carbsReq, carbs >= alarm.thresholdMgDL else {
-                retractIfFiring(alarm)
-                continue
-            }
-            fireIfNeeded(alarm, valueMgDL: carbs)
-        }
+        apply(GlucoseAlarmEvaluation.evaluateCarbsRequired(
+            determination.carbsReq,
+            alarms: alertsSnapshot,
+            configuration: configurationSnapshot,
+            firing: &firingAlertIDs,
+            now: Date(),
+            timeZone: TimeZone.current
+        ))
     }
 
     // MARK: - Issue / retract bookkeeping
@@ -408,11 +175,17 @@ final class GlucoseAlertCoordinator: Injectable {
     /// Called only from the evaluation queue (forecast + reading paths both
     /// dispatch through `evaluationQueue` before invoking the evaluators),
     /// so `firingAlertIDs` is serialized without an extra `.sync` hop.
-    private func fireIfNeeded(_ alarm: GlucoseAlert, valueMgDL: Decimal) {
+    private func apply(_ actions: [GlucoseAlarmEvaluation.Action]) {
         dispatchPrecondition(condition: .onQueue(evaluationQueue))
-        guard !firingAlertIDs.contains(alarm.id) else { return }
-        firingAlertIDs.insert(alarm.id)
+        for action in actions {
+            switch action {
+            case let .fire(alarm, valueMgDL): issue(alarm, valueMgDL: valueMgDL)
+            case let .retract(alarm): trioAlertManager.retractAlert(identifier: alertID(for: alarm))
+            }
+        }
+    }
 
+    private func issue(_ alarm: GlucoseAlert, valueMgDL: Decimal) {
         let title = alarm.name.isEmpty ? alarm.type.displayName : alarm.name
         let body = bodyText(for: alarm, valueMgDL: valueMgDL)
         let content = Alert.Content(
@@ -449,16 +222,6 @@ final class GlucoseAlertCoordinator: Injectable {
                 self.retractIfFiring(alarm)
             }
         }
-    }
-
-    private func shouldRetract(_ alarm: GlucoseAlert, latestMgDL: Decimal) -> Bool {
-        dispatchPrecondition(condition: .onQueue(evaluationQueue))
-        guard firingAlertIDs.contains(alarm.id) else { return false }
-        return Self.shouldRetract(
-            type: alarm.type,
-            latestMgDL: latestMgDL,
-            thresholdMgDL: alarm.thresholdMgDL
-        )
     }
 
     private func alertID(for alarm: GlucoseAlert) -> Alert.Identifier {
@@ -519,19 +282,6 @@ final class GlucoseAlertCoordinator: Injectable {
 
     // MARK: - Helpers
 
-    private func isAlarmSnoozed(_ alarm: GlucoseAlert, at date: Date) -> Bool {
-        guard let until = alarm.snoozedUntil else { return false }
-        return until > date
-    }
-
-    private func isActive(_ alarm: GlucoseAlert, at date: Date, configuration: GlucoseAlertConfiguration) -> Bool {
-        switch alarm.activeOption {
-        case .always: return true
-        case .day: return !configuration.isNight(at: date)
-        case .night: return configuration.isNight(at: date)
-        }
-    }
-
     /// Readings from the last `readingFreshnessWindow + rateWindow`, newest
     /// first, enough for the latest-reading gate and the fall rate.
     /// Async fetch matching Trio's standard Core Data pattern — never blocks
@@ -539,7 +289,9 @@ final class GlucoseAlertCoordinator: Injectable {
     /// queue boundaries (would otherwise trip
     /// `_PFAssertSafeMultiThreadedAccess_impl`).
     private func fetchRecentReadings() async -> [(date: Date, glucose: Decimal, isManual: Bool)] {
-        let cutoff = Date().addingTimeInterval(-(Self.readingFreshnessWindow + Self.rateWindow))
+        let cutoff = Date().addingTimeInterval(
+            -(GlucoseAlarmEvaluation.readingFreshnessWindow + GlucoseAlarmEvaluation.rateWindow)
+        )
         let predicate = NSPredicate(format: "date >= %@", cutoff as NSDate)
         let context = CoreDataStack.shared.newTaskContext()
         context.name = "GlucoseAlertCoordinator.fetchRecentReadings"

@@ -5,34 +5,34 @@ import Testing
 
 @Suite("Trio Alerts: GlucoseAlertCoordinator breach/retract") struct GlucoseAlertCoordinatorTests {
     @Test("low breaches at or below threshold 70") func lowBreach() {
-        #expect(GlucoseAlertCoordinator.breached(type: .low, latestMgDL: 70, thresholdMgDL: 70))
-        #expect(!GlucoseAlertCoordinator.breached(type: .low, latestMgDL: 71, thresholdMgDL: 70))
+        #expect(GlucoseAlarmEvaluation.breached(type: .low, latestMgDL: 70, thresholdMgDL: 70))
+        #expect(!GlucoseAlarmEvaluation.breached(type: .low, latestMgDL: 71, thresholdMgDL: 70))
     }
 
     @Test("low retracts only at threshold + margin (70 + 5)") func lowRetract() {
-        #expect(!GlucoseAlertCoordinator.shouldRetract(
+        #expect(!GlucoseAlarmEvaluation.shouldRetract(
             type: .low, latestMgDL: 74, thresholdMgDL: 70, recoveryMarginMgDL: 5
         ))
-        #expect(GlucoseAlertCoordinator.shouldRetract(
+        #expect(GlucoseAlarmEvaluation.shouldRetract(
             type: .low, latestMgDL: 75, thresholdMgDL: 70, recoveryMarginMgDL: 5
         ))
     }
 
     @Test("urgentLow breaches at or below threshold 54") func urgentLowBreach() {
-        #expect(GlucoseAlertCoordinator.breached(type: .urgentLow, latestMgDL: 54, thresholdMgDL: 54))
-        #expect(!GlucoseAlertCoordinator.breached(type: .urgentLow, latestMgDL: 55, thresholdMgDL: 54))
+        #expect(GlucoseAlarmEvaluation.breached(type: .urgentLow, latestMgDL: 54, thresholdMgDL: 54))
+        #expect(!GlucoseAlarmEvaluation.breached(type: .urgentLow, latestMgDL: 55, thresholdMgDL: 54))
     }
 
     @Test("high breaches at or above threshold 270") func highBreach() {
-        #expect(GlucoseAlertCoordinator.breached(type: .high, latestMgDL: 270, thresholdMgDL: 270))
-        #expect(!GlucoseAlertCoordinator.breached(type: .high, latestMgDL: 269, thresholdMgDL: 270))
+        #expect(GlucoseAlarmEvaluation.breached(type: .high, latestMgDL: 270, thresholdMgDL: 270))
+        #expect(!GlucoseAlarmEvaluation.breached(type: .high, latestMgDL: 269, thresholdMgDL: 270))
     }
 
     @Test("high retracts only at threshold - margin (270 - 5)") func highRetract() {
-        #expect(!GlucoseAlertCoordinator.shouldRetract(
+        #expect(!GlucoseAlarmEvaluation.shouldRetract(
             type: .high, latestMgDL: 266, thresholdMgDL: 270, recoveryMarginMgDL: 5
         ))
-        #expect(GlucoseAlertCoordinator.shouldRetract(
+        #expect(GlucoseAlarmEvaluation.shouldRetract(
             type: .high, latestMgDL: 265, thresholdMgDL: 270, recoveryMarginMgDL: 5
         ))
     }
@@ -51,8 +51,8 @@ import Testing
     }
 
     @Test("shouldRetract uses the default 5 mg/dL margin when omitted") func defaultMarginWiring() {
-        #expect(GlucoseAlertCoordinator.shouldRetract(type: .low, latestMgDL: 75, thresholdMgDL: 70))
-        #expect(!GlucoseAlertCoordinator.shouldRetract(type: .low, latestMgDL: 74, thresholdMgDL: 70))
+        #expect(GlucoseAlarmEvaluation.shouldRetract(type: .low, latestMgDL: 75, thresholdMgDL: 70))
+        #expect(!GlucoseAlarmEvaluation.shouldRetract(type: .low, latestMgDL: 74, thresholdMgDL: 70))
     }
 
     // MARK: - Carbs Required predicates (mg/dL-based gates are no-ops)
@@ -61,16 +61,16 @@ import Testing
     /// not reading-driven. The shared mg/dL `breached` predicate must never
     /// return true for it, regardless of value / threshold combination.
     @Test("carbsRequired never breaches via the mg/dL predicate") func carbsRequiredNeverBreaches() {
-        #expect(!GlucoseAlertCoordinator.breached(type: .carbsRequired, latestMgDL: 0, thresholdMgDL: 0))
-        #expect(!GlucoseAlertCoordinator.breached(type: .carbsRequired, latestMgDL: 200, thresholdMgDL: 10))
-        #expect(!GlucoseAlertCoordinator.breached(type: .carbsRequired, latestMgDL: 10, thresholdMgDL: 200))
+        #expect(!GlucoseAlarmEvaluation.breached(type: .carbsRequired, latestMgDL: 0, thresholdMgDL: 0))
+        #expect(!GlucoseAlarmEvaluation.breached(type: .carbsRequired, latestMgDL: 200, thresholdMgDL: 10))
+        #expect(!GlucoseAlarmEvaluation.breached(type: .carbsRequired, latestMgDL: 10, thresholdMgDL: 200))
     }
 
     @Test("carbsRequired never retracts via the mg/dL predicate") func carbsRequiredNeverRetractsViaMgDL() {
-        #expect(!GlucoseAlertCoordinator.shouldRetract(
+        #expect(!GlucoseAlarmEvaluation.shouldRetract(
             type: .carbsRequired, latestMgDL: 100, thresholdMgDL: 10, recoveryMarginMgDL: 5
         ))
-        #expect(!GlucoseAlertCoordinator.shouldRetract(
+        #expect(!GlucoseAlarmEvaluation.shouldRetract(
             type: .carbsRequired, latestMgDL: 0, thresholdMgDL: 50, recoveryMarginMgDL: 5
         ))
     }
@@ -85,34 +85,34 @@ import Testing
     }
 
     @Test("5-min readings: 45 mg/dL over 15 min is -15 mg/dL per 5 min") func rateFiveMinuteCadence() {
-        let rate = GlucoseAlertCoordinator.rateMgDLPer5Minutes(readings: Self.readings([100, 115, 130, 145], every: 5))
+        let rate = GlucoseAlarmEvaluation.rateMgDLPer5Minutes(readings: Self.readings([100, 115, 130, 145], every: 5))
         #expect(rate == -15)
     }
 
     @Test("1-min readings use the oldest reading within 15 min") func rateOneMinuteCadence() {
         let values = (0 ... 20).map { Decimal(100 + 2 * $0) }
-        let rate = GlucoseAlertCoordinator.rateMgDLPer5Minutes(readings: Self.readings(values, every: 1))
+        let rate = GlucoseAlarmEvaluation.rateMgDLPer5Minutes(readings: Self.readings(values, every: 1))
         #expect(rate == -10)
     }
 
     @Test("Fewer than 3 readings or a span under 10 min gives no rate") func rateNeedsEnoughData() {
-        #expect(GlucoseAlertCoordinator.rateMgDLPer5Minutes(readings: Self.readings([100, 130], every: 10)) == nil)
-        #expect(GlucoseAlertCoordinator.rateMgDLPer5Minutes(readings: Self.readings([100, 110, 120], every: 4)) == nil)
-        #expect(GlucoseAlertCoordinator.rateMgDLPer5Minutes(readings: []) == nil)
+        #expect(GlucoseAlarmEvaluation.rateMgDLPer5Minutes(readings: Self.readings([100, 130], every: 10)) == nil)
+        #expect(GlucoseAlarmEvaluation.rateMgDLPer5Minutes(readings: Self.readings([100, 110, 120], every: 4)) == nil)
+        #expect(GlucoseAlarmEvaluation.rateMgDLPer5Minutes(readings: []) == nil)
     }
 
     @Test("5-min readings: rising 30 mg/dL over 15 min is +10 mg/dL per 5 min") func rateRising() {
-        let rate = GlucoseAlertCoordinator.rateMgDLPer5Minutes(readings: Self.readings([160, 150, 140, 130], every: 5))
+        let rate = GlucoseAlarmEvaluation.rateMgDLPer5Minutes(readings: Self.readings([160, 150, 140, 130], every: 5))
         #expect(rate == 10)
     }
 
     @Test("No rate once a rise levels off") func rateNilAfterPeaking() {
-        #expect(GlucoseAlertCoordinator.rateMgDLPer5Minutes(readings: Self.readings([155, 160, 140, 130], every: 5)) == nil)
+        #expect(GlucoseAlarmEvaluation.rateMgDLPer5Minutes(readings: Self.readings([155, 160, 140, 130], every: 5)) == nil)
     }
 
     @Test("No rate once the latest reading stops falling") func rateNilAfterBottomingOut() {
-        #expect(GlucoseAlertCoordinator.rateMgDLPer5Minutes(readings: Self.readings([105, 100, 130, 145], every: 5)) == nil)
-        #expect(GlucoseAlertCoordinator.rateMgDLPer5Minutes(readings: Self.readings([100, 100, 130, 145], every: 5)) == nil)
+        #expect(GlucoseAlarmEvaluation.rateMgDLPer5Minutes(readings: Self.readings([105, 100, 130, 145], every: 5)) == nil)
+        #expect(GlucoseAlarmEvaluation.rateMgDLPer5Minutes(readings: Self.readings([100, 100, 130, 145], every: 5)) == nil)
     }
 
     @Test("Gap: readings past the 15-min window are ignored") func rateIgnoresOldReadings() {
@@ -121,7 +121,7 @@ import Testing
             (now, 100), (now.addingTimeInterval(-5 * 60), 110), (now.addingTimeInterval(-10 * 60), 120),
             (now.addingTimeInterval(-25 * 60), 250)
         ]
-        #expect(GlucoseAlertCoordinator.rateMgDLPer5Minutes(readings: readings) == -10)
+        #expect(GlucoseAlarmEvaluation.rateMgDLPer5Minutes(readings: readings) == -10)
     }
 
     private static func rateBreached(
@@ -131,7 +131,7 @@ import Testing
         latest: Decimal = 120,
         limit: Decimal? = 140
     ) -> Bool {
-        GlucoseAlertCoordinator.rateBreached(
+        GlucoseAlarmEvaluation.rateBreached(
             type: type,
             rateMgDLPer5Minutes: rate,
             thresholdMgDLPer5Minutes: threshold,
@@ -172,39 +172,39 @@ import Testing
 
     @Test("Falling Fast retracts once the fall slows by 5 mg/dL per 5 min or the rate is unknown") func fallingFastRetract() {
         #expect(
-            !GlucoseAlertCoordinator
+            !GlucoseAlarmEvaluation
                 .rateShouldRetract(type: .fallingFast, rateMgDLPer5Minutes: -5, thresholdMgDLPer5Minutes: 10)
         )
         #expect(
-            GlucoseAlertCoordinator
+            GlucoseAlarmEvaluation
                 .rateShouldRetract(type: .fallingFast, rateMgDLPer5Minutes: -4.9, thresholdMgDLPer5Minutes: 10)
         )
         #expect(
-            GlucoseAlertCoordinator
+            GlucoseAlarmEvaluation
                 .rateShouldRetract(type: .fallingFast, rateMgDLPer5Minutes: nil, thresholdMgDLPer5Minutes: 10)
         )
     }
 
     @Test("Rising Fast retracts once the rise slows by 5 mg/dL per 5 min or the rate is unknown") func risingFastRetract() {
         #expect(
-            !GlucoseAlertCoordinator
+            !GlucoseAlarmEvaluation
                 .rateShouldRetract(type: .risingFast, rateMgDLPer5Minutes: 5, thresholdMgDLPer5Minutes: 10)
         )
         #expect(
-            GlucoseAlertCoordinator
+            GlucoseAlarmEvaluation
                 .rateShouldRetract(type: .risingFast, rateMgDLPer5Minutes: 4.9, thresholdMgDLPer5Minutes: 10)
         )
         #expect(
-            GlucoseAlertCoordinator
+            GlucoseAlarmEvaluation
                 .rateShouldRetract(type: .risingFast, rateMgDLPer5Minutes: nil, thresholdMgDLPer5Minutes: 10)
         )
     }
 
     @Test("Rate alarms never breach or retract via the mg/dL predicates") func rateTypesIgnoreLevelPredicates() {
         for type in [GlucoseAlertType.fallingFast, .risingFast] {
-            #expect(!GlucoseAlertCoordinator.breached(type: type, latestMgDL: 40, thresholdMgDL: 3))
-            #expect(!GlucoseAlertCoordinator.breached(type: type, latestMgDL: 400, thresholdMgDL: 3))
-            #expect(!GlucoseAlertCoordinator.shouldRetract(type: type, latestMgDL: 400, thresholdMgDL: 3))
+            #expect(!GlucoseAlarmEvaluation.breached(type: type, latestMgDL: 40, thresholdMgDL: 3))
+            #expect(!GlucoseAlarmEvaluation.breached(type: type, latestMgDL: 400, thresholdMgDL: 3))
+            #expect(!GlucoseAlarmEvaluation.shouldRetract(type: type, latestMgDL: 400, thresholdMgDL: 3))
         }
     }
 }

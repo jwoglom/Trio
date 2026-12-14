@@ -35,6 +35,11 @@ extension Home {
         @State var showSnoozeSheet: Bool = false
         @State var showManualGlucose: Bool = false
         @State var showReleaseNotes: Bool = false
+        @State var trioOnWatch = TrioOnWatchPhoneModel()
+        @State var showTrioOnWatch = false
+        @State var watchStartDrag = TrioOnWatchStartDrag()
+        /// True while a touch holds the glucose; resets on its own when the system cancels the touch.
+        @GestureState var glucoseTouched = false
         @ObservedObject var releaseNotesService = ReleaseNotesService.shared
         // Pull-down-to-force-loop (see HomeRootView+Refresh.swift)
         @State var pullOffset: CGFloat = 0
@@ -147,6 +152,17 @@ extension Home {
 
         /// Rate pill: what the pump delivers, and whether the temp is the user's own.
         private var currentBasalReadout: (label: String, accessibilityLabel: String, isManual: Bool)? {
+            if trioOnWatch.status.replacesLoopRing {
+                // the watch's pump state; its scheduled rate isn't sent, so only a temp or a suspension shows
+                guard let watch = trioOnWatch.status.mirrored(now: state.timerDate) else { return nil }
+                if watch.insulinSuspended {
+                    let label = String(localized: "Suspended", comment: "Basal delivery suspended on the pump")
+                    return (label, label, false)
+                }
+                guard let rate = watch.tempBasalRate, watch.tempBasalEndsAt.map({ $0 > state.timerDate }) ?? true
+                else { return nil }
+                return (basalRateLabel(rate), basalRateAccessibilityLabel(rate), false)
+            }
             switch state.activeBasalDelivery {
             case .none:
                 return nil
@@ -288,6 +304,32 @@ extension Home {
             .task {
                 await releaseNotesService.load()
             }
+            .task {
+                trioOnWatch.attach(resolver)
+                #if DEBUG
+                    if TrioOnWatchPhoneFixture.current?.opensSheet == true { showTrioOnWatch = true }
+                    switch TrioOnWatchPhoneFixture.current?.opens {
+                    case "treatments": state.showModal(for: .treatmentView)
+                    case "adjustments": selectedTab = 2
+                    case "settings": selectedTab = 3
+                    default: break
+                    }
+                #endif
+                while !Task.isCancelled {
+                    await trioOnWatch.refresh()
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
+                }
+            }
+            .onChange(of: trioOnWatch.status.replacesLoopRing, initial: true) { _, watchHasPump in
+                state.watchHoldsPump = watchHasPump
+            }
+            .sheet(isPresented: $showTrioOnWatch) {
+                #if DEBUG
+                    TrioOnWatchSheet(model: trioOnWatch, presents: TrioOnWatchPhoneFixture.current?.dialog)
+                #else
+                    TrioOnWatchSheet(model: trioOnWatch)
+                #endif
+            }
             .navigationTitle("Home")
             .navigationBarHidden(true)
             .blur(radius: state.isLoopStatusPresented ? 3 : 0)
@@ -325,6 +367,7 @@ extension Home {
                     PumpConfig.PumpSettingsView(
                         pumpManager: pumpManager,
                         bluetoothManager: state.provider.apsManager.bluetoothManager!,
+                        watchLoanGate: resolver.resolve(WatchLoanGate.self)!,
                         completionDelegate: state,
                         setupDelegate: state
                     )
@@ -333,6 +376,7 @@ extension Home {
                         pumpEntry: pumpEntry,
                         pumpInitialSettings: state.pumpInitialSettings,
                         bluetoothManager: state.provider.apsManager.bluetoothManager!,
+                        watchLoanGate: resolver.resolve(WatchLoanGate.self)!,
                         completionDelegate: state,
                         setupDelegate: state
                     )
@@ -487,15 +531,17 @@ extension Home {
         private var treatmentButton: some View {
             Image(systemName: "plus.circle.fill")
                 .font(.system(size: 40))
-                .foregroundStyle(Color.tabBar)
+                // bolus and carbs are entered on the watch while it has the pump
+                .foregroundStyle(trioOnWatch.status.replacesLoopRing ? Color.secondary : Color.tabBar)
                 .padding(.vertical, 2)
                 .padding(.horizontal, 24)
                 .contentShape(Rectangle())
                 .onTapGesture {
+                    guard !trioOnWatch.status.replacesLoopRing else { return }
                     state.showModal(for: .treatmentView)
                 }
                 .onLongPressGesture(minimumDuration: 0.5) {
-                    guard state.enableQuickPickTreatments else { return }
+                    guard !trioOnWatch.status.replacesLoopRing, state.enableQuickPickTreatments else { return }
                     let impactHeavy = UIImpactFeedbackGenerator(style: .heavy)
                     impactHeavy.impactOccurred()
                     Task {
@@ -507,14 +553,17 @@ extension Home {
                         }
                     }
                 }
+                .disabled(trioOnWatch.status.replacesLoopRing)
                 .accessibilityLabel(Text("Add Treatment"))
                 .accessibilityAddTraits(.isButton)
+                .accessibilityHint(Text(trioOnWatch.status.replacesLoopRing ? TrioOnWatchBlockedNote.treatments : ""))
                 // the tap/long-press gestures are invisible to VoiceOver; expose both
                 .accessibilityAction {
+                    guard !trioOnWatch.status.replacesLoopRing else { return }
                     state.showModal(for: .treatmentView)
                 }
                 .accessibilityAction(named: Text("Quick Pick Treatments")) {
-                    guard state.enableQuickPickTreatments else { return }
+                    guard !trioOnWatch.status.replacesLoopRing, state.enableQuickPickTreatments else { return }
                     Task {
                         await state.loadQuickPickTreatmentSuggestions()
                         if state.quickPickBolusSuggestions.isEmpty, state.quickPickCarbSuggestions.isEmpty {
@@ -600,6 +649,16 @@ extension Home {
                 if state.waitForSuggestion {
                     CustomProgressView(text: String(localized: "Updating IOB...", comment: "Progress text when updating IOB"))
                 }
+
+                if watchStartDrag.isActive {
+                    TrioOnWatchStartOverlay(
+                        drag: watchStartDrag,
+                        model: trioOnWatch,
+                        reading: watchCardReading,
+                        ring: { glucoseRing },
+                        onEnd: { showTrioOnWatch = true }
+                    )
+                }
             }
             .sheet(isPresented: $showQuickPickTreatmentsPicker) {
                 QuickPickTreatmentsView(
@@ -610,6 +669,19 @@ extension Home {
                     },
                     isPresented: $showQuickPickTreatmentsPicker
                 )
+            }
+            .alert(
+                String(localized: "Start Trio on Watch?", comment: "Drag-to-watch Start confirmation title"),
+                isPresented: $watchStartDrag.isConfirming
+            ) {
+                Button(String(localized: "Start", comment: "Drag-to-watch Start confirmation button")) {
+                    Task { await watchStartDrag.handOff(model: trioOnWatch) }
+                }
+                Button(String(localized: "Cancel"), role: .cancel) {
+                    withAnimation(.spring(duration: 0.3)) { watchStartDrag.reset() }
+                }
+            } message: {
+                Text(TrioOnWatchStartDrag.confirmationText(patch: trioOnWatch.status.pumpIsPatch))
             }
             .alert(
                 String(

@@ -90,16 +90,41 @@ extension Home.RootView {
         isChartReadoutVisible = false
     }
 
+    /// While Apple Watch doses, this phone's own IOB and COB are from before the loan (G-M9): the watch's are shown,
+    /// else this phone's from the hand-off while as fresh, or "--".
+    private var shownCOB: Double? {
+        let phoneCOB = Double(state.enactedAndNonEnactedDeterminations.first?.cob ?? 0)
+        guard trioOnWatch.status.replacesLoopRing else { return phoneCOB }
+        return trioOnWatch.status.mirrored(now: state.timerDate)?.cob.map { Double(truncating: $0 as NSNumber).rounded() }
+            ?? phoneValueFromHandOff(phoneCOB)
+    }
+
+    private var shownIOB: Decimal? {
+        guard trioOnWatch.status.replacesLoopRing else { return state.currentIOB }
+        return trioOnWatch.status.mirrored(now: state.timerDate)?.iob ?? phoneValueFromHandOff(state.currentIOB)
+    }
+
+    /// This phone's value from its last loop, which is before the hand-off, only while no older than the watch's may be.
+    func phoneValueFromHandOff<Value>(_ value: Value?) -> Value? {
+        state.timerDate.timeIntervalSince(state.lastLoopDate) <= TrioOnWatchPhoneStatus.mirrorMaxAge ? value : nil
+    }
+
+    private var cobText: String {
+        guard let cob = shownCOB else { return "--" }
+        return (Formatter.decimalFormatterWithTwoFractionDigits.string(from: NSNumber(value: cob)) ?? "0")
+            + String(localized: " g", comment: "gram of carbs")
+    }
+
+    private var iobText: String {
+        guard let iob = shownIOB else { return "--" }
+        return iob.formattedIOB() + String(localized: " U", comment: "Insulin unit")
+    }
+
     @ViewBuilder private var liveMealPanel: some View {
         ZStack {
             // the carb value itself sits on the panel's midline; the icon hangs off it
             Text(
-                (
-                    Formatter.decimalFormatterWithTwoFractionDigits.string(
-                        from: NSNumber(value: state.enactedAndNonEnactedDeterminations.first?.cob ?? 0)
-                    ) ?? "0"
-                ) +
-                    String(localized: " g", comment: "gram of carbs")
+                cobText
             )
             .font(.callout).fontWeight(.bold).fontDesign(.rounded)
             .overlay(alignment: .leading) {
@@ -112,9 +137,7 @@ extension Home.RootView {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text("Carbs on board"))
             .accessibilityValue(Text(
-                (Formatter.decimalFormatterWithTwoFractionDigits.string(
-                    from: NSNumber(value: state.enactedAndNonEnactedDeterminations.first?.cob ?? 0)
-                ) ?? "0") + String(localized: " g", comment: "gram of carbs")
+                cobText
             ))
 
             HStack {
@@ -122,12 +145,16 @@ extension Home.RootView {
                     Image(systemName: "syringe.fill")
                         .font(.callout)
                         .foregroundColor(Color.insulin)
-                    Text(state.currentIOB.formattedIOB() + String(localized: " U", comment: "Insulin unit"))
-                        .font(.callout).fontWeight(.bold).fontDesign(.rounded)
+                    Text(
+                        iobText
+                    )
+                    .font(.callout).fontWeight(.bold).fontDesign(.rounded)
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text("Insulin on board"))
-                .accessibilityValue(Text(state.currentIOB.formattedIOB() + " " + UnitSpelling.spoken("U")))
+                .accessibilityValue(Text(
+                    shownIOB.map { $0.formattedIOB() + " " + UnitSpelling.spoken("U") } ?? "--"
+                ))
 
                 Spacer()
 
