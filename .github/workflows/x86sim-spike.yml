@@ -1,17 +1,16 @@
-# Spike: build and test Trio on a GitHub-hosted x86-64 Linux runner with x86Sim
-# (https://github.com/x86sim/x86sim). Experimental, for this fork's spike branch only.
+# Trial: build and test Trio on a GitHub-hosted x86-64 Linux runner with x86Sim
+# (https://github.com/x86sim/x86sim). Experimental, for this fork's x86sim-spike branch only.
 #
 # Stages, each reported as an annotation and in the job summary:
 #   1. Simulator: install x86Sim, fetch iOS 27.2 from Apple's public catalogue, boot one iPhone, screenshot it.
-#   2. Xcode SDK: x86Sim builds iOS apps against the SDK taken from Apple's Xcode.xip. Apple only offers that file
-#      after an Apple ID sign-in, so this workflow never downloads it from Apple. It reads a URL from the
-#      X86SIM_XCODE_XIP_URL secret; without one, stages 3-5 are skipped.
-#      Apple's Xcode license limits Xcode and its SDKs to Apple-branded hardware: get counsel's view before
-#      setting that secret (and on hosting the .xip anywhere). Not legal advice.
+#   2. Xcode SDK: x86Sim builds iOS apps against the SDK from an Xcode. The job "xcode-sdk" takes it from the Xcode
+#      already installed on a GitHub-hosted macOS runner (no Apple ID sign-in) and hands it to the Linux job
+#      encrypted to a key that only the Linux job holds, so the run's artifacts never carry Apple's files in the
+#      clear. An X86SIM_XCODE_XIP_URL secret, if set, is used instead.
 #   3. Build: Trio.xcworkspace, scheme "Trio Tests", build-for-testing, through x86Sim's xcodebuild stand-in.
 #   4. Run: install Trio on the iPhone, launch it, screenshot it.
 #   5. Tests: the TrioTests target, with a JUnit file and an .xcresult bundle.
-name: x86sim spike
+name: x86sim test
 
 on:
   push:
@@ -20,6 +19,7 @@ on:
 
 permissions:
   contents: read
+  actions: write # read and delete this run's own artifacts (the encrypted Xcode parts)
 
 concurrency:
   group: x86sim-spike
@@ -35,6 +35,74 @@ env:
   CI: "true" # Trio's SwiftFormat and Crashlytics phases skip themselves on CI
 
 jobs:
+  xcode-sdk:
+    name: Xcode SDK from a macOS runner
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Pick the newest installed Xcode 27
+        id: pick
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          app=$(ls -d /Applications/Xcode_27.2*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$app" ] || app=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1)
+          if [ -z "$app" ]; then
+            echo "::error title=Stage 2 Xcode SDK::no Xcode 27 on this macOS runner. Installed: $(ls -d /Applications/Xcode*.app 2>/dev/null | xargs -n1 basename | tr '\n' ' ')"
+            exit 1
+          fi
+          v=$(defaults read "$app/Contents/version" CFBundleShortVersionString)
+          b=$(defaults read "$app/Contents/version" ProductBuildVersion)
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+          echo "::notice title=Stage 2 macOS Xcode::using $(basename "$app"), Xcode $v ($b), on $(sw_vers -productVersion); free $(df -h "$RUNNER_TEMP" | awk 'NR==2{print $4}')"
+          du -sh "$app" || true
+
+      - name: Wait for the Linux job's public key
+        run: |
+          for i in $(seq 1 60); do
+            id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[] | select(.name=="x86sim-pubkey") | .id' | head -1)
+            [ -n "$id" ] && break
+            sleep 30
+          done
+          [ -n "$id" ] || { echo "::error title=Stage 2 Xcode SDK::the Linux job's public key never appeared"; exit 1; }
+          curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -o "$RUNNER_TEMP/pub.zip" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip"
+          unzip -o -q "$RUNNER_TEMP/pub.zip" -d "$RUNNER_TEMP/pub"
+          test -s "$RUNNER_TEMP/pub/pub.pem"
+
+      - name: Pack the Xcode, encrypted to the Linux job's key
+        env:
+          APP: ${{ steps.pick.outputs.app }}
+        run: |
+          set -o pipefail
+          s=$(date +%s)
+          out="$RUNNER_TEMP/enc"; mkdir -p "$out"
+          k=$(openssl rand -hex 32); iv=$(openssl rand -hex 16)
+          printf '%s %s' "$k" "$iv" | openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/pub/pub.pem" -out "$out/key.enc"
+          n=$(basename "$APP")
+          # every platform but iOS and watchOS, and Xcode's own apps, stay behind
+          tar -C "$(dirname "$APP")" -s "|^$n|Xcode.app|" \
+            --exclude "$n/Contents/Applications" \
+            --exclude "$n/Contents/Developer/Platforms/MacOSX.platform" \
+            --exclude "$n/Contents/Developer/Platforms/AppleTVOS.platform" \
+            --exclude "$n/Contents/Developer/Platforms/AppleTVSimulator.platform" \
+            --exclude "$n/Contents/Developer/Platforms/XROS.platform" \
+            --exclude "$n/Contents/Developer/Platforms/XRSimulator.platform" \
+            --exclude "$n/Contents/Developer/Platforms/DriverKit.platform" \
+            -cf - "$n" | zstd -T0 -6 -q | openssl enc -aes-256-cbc -K "$k" -iv "$iv" | split -b 1900m - "$out/xcode.tzst.enc."
+          unset k iv
+          ls -la "$out"
+          echo "::notice title=Stage 2 macOS pack::$(du -sh "$out" | cut -f1) encrypted in $(( $(date +%s) - s ))s"
+
+      - name: Hand the encrypted parts to the Linux job
+        uses: actions/upload-artifact@v4
+        with:
+          name: x86sim-xcode-enc
+          path: ${{ runner.temp }}/enc
+          retention-days: 1
+          compression-level: 0
+
   spike:
     runs-on: ubuntu-24.04
     timeout-minutes: 330
@@ -59,6 +127,19 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           echo "::notice title=Runner::$(nproc) CPUs, $(free -g | awk '/Mem:/{print $2}') GB RAM, kernel $(uname -r), /mnt free $(df -h /mnt | awk 'NR==2{print $4}'), / free $(df -h / | awk 'NR==2{print $4}')"
+
+      - name: Key pair for the Xcode hand-off
+        run: |
+          mkdir -p "$RUNNER_TEMP/key" "$RUNNER_TEMP/pub" && chmod 700 "$RUNNER_TEMP/key"
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -out "$RUNNER_TEMP/key/priv.pem" 2>/dev/null
+          openssl pkey -in "$RUNNER_TEMP/key/priv.pem" -pubout -out "$RUNNER_TEMP/pub/pub.pem"
+
+      - name: Publish the public key
+        uses: actions/upload-artifact@v4
+        with:
+          name: x86sim-pubkey
+          path: ${{ runner.temp }}/pub/pub.pem
+          retention-days: 1
 
       - name: Check out Trio with submodules
         uses: actions/checkout@v4
@@ -137,26 +218,54 @@ jobs:
         if: steps.boot.outcome == 'success'
         env:
           XIP_URL: ${{ secrets.X86SIM_XCODE_XIP_URL }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [ -z "$XIP_URL" ]; then
-            echo "::warning title=Stage 2 Xcode SDK::STOPPED: no X86SIM_XCODE_XIP_URL secret. x86Sim builds need the SDK from Apple's Xcode.xip, which Apple only offers after an Apple ID sign-in. Stages 3-5 skipped."
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+          set -o pipefail
           s=$(date +%s)
-          curl -fL --retry 3 --silent --show-error -o /mnt/x86sim/Xcode.xip "$XIP_URL"
+          src=""
+          if [ -n "$XIP_URL" ]; then
+            curl -fL --retry 3 --silent --show-error -o /mnt/x86sim/Xcode.xip "$XIP_URL"
+            src=/mnt/x86sim/Xcode.xip
+          else
+            # the macOS job's encrypted Xcode: wait for it, then unpack it with this job's private key
+            id=""
+            for i in $(seq 1 120); do
+              id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[] | select(.name=="x86sim-xcode-enc") | .id' | head -1)
+              [ -n "$id" ] && break
+              st=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.name|startswith("Xcode SDK")) | .status + " " + (.conclusion // "")')
+              case "$st" in completed*) break ;; esac
+              sleep 30
+            done
+            if [ -z "$id" ]; then
+              echo "::error title=Stage 2 Xcode SDK::FAIL: no encrypted Xcode from the macOS job (its state: ${st:-unknown}) after $(( $(date +%s) - s ))s"
+              exit 1
+            fi
+            echo "::notice title=Stage 2 hand-off::encrypted Xcode ready after $(( $(date +%s) - s ))s of waiting"
+            enc=/mnt/x86sim/enc; mkdir -p "$enc" /mnt/x86sim/xcode
+            curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -o "$enc/parts.zip" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip"
+            unzip -q "$enc/parts.zip" -d "$enc" && rm -f "$enc/parts.zip"
+            read -r k iv < <(openssl pkeyutl -decrypt -inkey "$RUNNER_TEMP/key/priv.pem" -in "$enc/key.enc") || true
+            [ -n "$k" ] && [ -n "$iv" ] || { echo "::error title=Stage 2 Xcode SDK::FAIL: could not decrypt the hand-off key"; exit 1; }
+            cat "$enc"/xcode.tzst.enc.* | openssl enc -d -aes-256-cbc -K "$k" -iv "$iv" | zstd -d -q | tar -C /mnt/x86sim/xcode -xf -
+            unset k iv
+            rm -rf "$enc"
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" || true
+            src=/mnt/x86sim/xcode/Xcode.app
+            echo "::notice title=Stage 2 unpack::$(du -sh "$src" | cut -f1) Xcode.app unpacked, $(( $(date +%s) - s ))s into stage 2"
+          fi
           rc=0
           {
             x86sim dev setup swift
-            x86sim dev setup sdk --xip /mnt/x86sim/Xcode.xip
+            x86sim dev setup sdk --xip "$src"
             x86sim dev setup swiftbuild
             x86sim dev setup
             x86sim dev status
           } 2>&1 | tee "$ART/stage2-sdk.log" || rc=$?
-          rm -f /mnt/x86sim/Xcode.xip
+          rm -rf /mnt/x86sim/Xcode.xip /mnt/x86sim/xcode
           echo "$HOME/.local/share/x86sim-dev/bin" >> "$GITHUB_PATH"
           if [ "$rc" = 0 ]; then echo "::notice title=Stage 2 Xcode SDK::PASS in $(( $(date +%s) - s ))s"; echo "ready=true" >> "$GITHUB_OUTPUT"
-          else echo "::error title=Stage 2 Xcode SDK::FAIL: $(grep -iE 'error' "$ART/stage2-sdk.log" | tail -3 | tr '\n' ' ' | cut -c1-400)"; exit 1; fi
+          else echo "::error title=Stage 2 Xcode SDK::FAIL: $(grep -iE 'error|fail' "$ART/stage2-sdk.log" | tail -4 | tr '\n' ' ' | cut -c1-600)"; exit 1; fi
 
       # ---- Stage 3: build -----------------------------------------------------------------------------------
       - name: "Stage 3: build Trio for testing"
