@@ -187,6 +187,12 @@ jobs:
           set -o pipefail
           # annotation text: the last lines of a file, newlines kept
           tailnote() { tail -n "${2:-25}" "$1" 2>/dev/null | cut -c1-200 | sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g'; }
+          # x86Sim boots only while load is under 2x the CPU count; pre-translation leaves it high for a while
+          for i in $(seq 1 30); do
+            awk -v n="$(nproc)" '{exit !($1 < 2*n - 0.5)}' /proc/loadavg && break
+            sleep 10
+          done
+          echo "load before boot: $(cut -d' ' -f1-3 /proc/loadavg)"
           s=$(date +%s)
           if x86sim-src/ci/x86sim-ci.sh boot 1 2>&1 | tee "$ART/stage1-boot.log"; then
             how="restored from the saved base state"
@@ -267,7 +273,12 @@ jobs:
             x86sim dev status
           } 2>&1 | tee "$ART/stage2-sdk.log" || rc=$?
           rm -rf /mnt/x86sim/Xcode.xip /mnt/x86sim/xcode
+          # x86Sim's xcodebuild, xcrun and friends: its dev bin dir, and the same wrappers written to a dir of ours
+          mkdir -p /mnt/x86sim/devbin
+          x86sim tool --wrappers /mnt/x86sim/devbin 2>&1 | tee -a "$ART/stage2-sdk.log" || true
+          echo "/mnt/x86sim/devbin" >> "$GITHUB_PATH"
           echo "$HOME/.local/share/x86sim-dev/bin" >> "$GITHUB_PATH"
+          echo "::notice title=Stage 2 tools::devbin: $(ls /mnt/x86sim/devbin 2>/dev/null | tr '\n' ' ' | cut -c1-300); dev bin: $(ls "$HOME/.local/share/x86sim-dev/bin" 2>/dev/null | tr '\n' ' ' | cut -c1-300)"
           if [ "$rc" = 0 ]; then echo "::notice title=Stage 2 Xcode SDK::PASS in $(( $(date +%s) - s ))s"; echo "ready=true" >> "$GITHUB_OUTPUT"
           else echo "::error title=Stage 2 Xcode SDK::FAIL: $(grep -iE 'error|fail' "$ART/stage2-sdk.log" | tail -4 | tr '\n' ' ' | cut -c1-600)"; exit 1; fi
 
@@ -279,7 +290,10 @@ jobs:
         run: |
           set -o pipefail
           s=$(date +%s)
-          xcodebuild -version | tee "$ART/stage3-build.log"
+          if ! command -v xcodebuild >/dev/null; then
+            echo "::error title=Stage 3 build::FAIL: no xcodebuild on PATH after stage 2 ($PATH)"; exit 1
+          fi
+          xcodebuild -version 2>&1 | tee "$ART/stage3-build.log" || true
           rc=0
           xcodebuild -resolvePackageDependencies -workspace Trio.xcworkspace -scheme "Trio Tests" \
             -onlyUsePackageVersionsFromResolvedFile 2>&1 | tee -a "$ART/stage3-build.log" || rc=$?
