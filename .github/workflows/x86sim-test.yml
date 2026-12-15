@@ -169,12 +169,13 @@ jobs:
 
       - name: Build headers for x86Sim's dev toolchain
         run: |
-          # x86Sim builds xtool (and its unxip) from source during SDK setup: it needs these C headers
+          # x86Sim builds xtool from source during SDK setup (C headers), and its asset tools call pdfinfo/pdftocairo and heif-convert
           sudo apt-get update -qq
           missing=""
           for p in liblzma-dev zlib1g-dev libbz2-dev libxml2-dev libssl-dev libcurl4-openssl-dev libsqlite3-dev \
                    libncurses-dev uuid-dev pkg-config libimobiledevice-dev libplist-dev libusbmuxd-dev \
-                   libimobiledevice-glue-dev libzip-dev libfuse3-dev libarchive-dev libgit2-dev; do
+                   libzip-dev libfuse3-dev libarchive-dev libgit2-dev poppler-utils libheif-examples ninja-build rsync \
+                   libedit2 libncurses6 python3-venv zip unzip; do
             sudo apt-get install -y -qq --no-install-recommends "$p" > /dev/null 2>&1 || missing="$missing $p"
           done
           [ -z "$missing" ] || echo "::warning title=Build headers::not installed:$missing"
@@ -368,9 +369,9 @@ jobs:
               2>&1 | tee -a "$ART/stage3-build.log" || rc=$?
           fi
           t=$(( $(date +%s) - s ))
-          grep -nE "error:|Undefined symbol|PhaseScriptExecution failed|The following build commands failed|BUILD FAILED" "$ART/stage3-build.log" | head -40 > "$ART/stage3-first-errors.txt" || true
+          grep -nE ": error:|^error:|Undefined symbol|PhaseScriptExecution failed|The following build commands failed|BUILD FAILED" "$ART/stage3-build.log" | head -40 > "$ART/stage3-first-errors.txt" || true
           if [ "$rc" = 0 ]; then echo "::notice title=Stage 3 build::PASS in ${t}s"
-          else echo "::error title=Stage 3 build::FAIL (exit $rc) after ${t}s. First errors: $(head -5 "$ART/stage3-first-errors.txt" | tr '\n' ' ' | cut -c1-600)"; exit 1; fi
+          else echo "::error title=Stage 3 build::FAIL (exit $rc) after ${t}s. First errors: $(grep -v "BUILD FAILED" "$ART/stage3-first-errors.txt" | awk '!seen[substr($0, index($0,":")+1)]++' | head -8 | tr "\n" " " | cut -c1-900)"; exit 1; fi
 
       # ---- Stage 4: install, launch, screenshot -------------------------------------------------------------
       - name: "Stage 4: install, launch and screenshot Trio"
