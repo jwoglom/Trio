@@ -14,7 +14,7 @@ name: x86sim test
 
 on:
   push:
-    branches: [x86sim-spike] # the x86sim branch
+    branches: [x86sim-test] # the x86sim branch
   workflow_dispatch:
 
 permissions:
