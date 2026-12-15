@@ -319,9 +319,15 @@ jobs:
           fi
           t=$(( $(date +%s) - s ))
           # x86Sim's xcodebuild runs Swift Build (sweetpad); its own log has the real errors
-          for f in $(ls -t "$HOME"/.local/state/sweetpad/results/*build.log 2>/dev/null | head -3); do
-            cp "$f" "$ART/stage3-swbuild-$(basename "$f")"; cat "$f" >> "$ART/stage3-build.log"
-          done
+          swlog=$(grep -o '/[^ ]*sweetpad/results/[^ ]*\.log' "$ART/stage3-build.log" | tail -1)
+          [ -n "$swlog" ] || swlog=$(find "$HOME/.local/state" -name '*build.log' -newer "$ART/stage3-build.log" 2>/dev/null | head -1)
+          if [ -n "$swlog" ] && [ -f "$swlog" ]; then
+            cp "$swlog" "$ART/stage3-swbuild.log"
+            echo "::warning title=Stage 3 Swift Build log tail::$(sed 's/\x1b\[[0-9;]*m//g' "$swlog" | grep -v '^\s*$' | tail -n 40 | cut -c1-220 | sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g')"
+            echo "::warning title=Stage 3 Swift Build errors::$(sed 's/\x1b\[[0-9;]*m//g' "$swlog" | grep -iE 'error|fatal|cannot|unable' | grep -v 'var error' | head -n 30 | cut -c1-220 | sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g')"
+          else
+            echo "::warning title=Stage 3 Swift Build log::not found ($swlog); state dir: $(find "$HOME/.local/state" -maxdepth 3 2>/dev/null | head -20 | tr '\n' ' ')"
+          fi
           { grep -nE ": error:|^error:|^ *error: |Undefined symbol|PhaseScriptExecution failed|[Ff]ailed|unable to|not found" "$ART/stage3-build.log" | grep -v "var error" | head -40
             grep -A12 "The following build commands failed" "$ART/stage3-build.log" | head -14; } > "$ART/stage3-first-errors.txt" || true
           if [ "$rc" = 0 ]; then echo "::notice title=Stage 3 build::PASS in ${t}s"
