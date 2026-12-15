@@ -263,7 +263,7 @@ jobs:
             echo "::notice title=Stage 2 unpack::$(du -sh "$src" | cut -f1) Xcode.app unpacked, $(( $(date +%s) - s ))s into stage 2"
           fi
           rc=0
-          for cmd in "dev setup swift" "dev setup sdk --xip $src" "dev setup swiftbuild" "dev setup" "dev status"; do
+          for cmd in "dev setup swift" "dev setup sdk --xip $src" "dev setup swiftbuild" "dev status"; do
             log="$ART/stage2-$(echo "$cmd" | awk '{print $3 ? $3 : $2}').log"
             t0=$(date +%s); echo "== x86sim $cmd" | tee -a "$ART/stage2-sdk.log"
             c=0; x86sim $cmd < /dev/null > "$log" 2>&1 || c=$?
