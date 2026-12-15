@@ -83,10 +83,9 @@ jobs:
           printf '%s %s' "$k" "$iv" | openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/pub/pub.pem" -out "$out/key.enc"
           command -v zstd >/dev/null || brew install zstd
           n=$(basename "$APP")
-          # every platform but iOS and watchOS, and Xcode's own apps, stay behind
+          # every platform but iOS, watchOS and macOS (xtool needs the macOS SDK), and Xcode's own apps, stay behind
           tar -C "$(dirname "$APP")" -s "|^$n|Xcode.app|" \
             --exclude "$n/Contents/Applications" \
-            --exclude "$n/Contents/Developer/Platforms/MacOSX.platform" \
             --exclude "$n/Contents/Developer/Platforms/AppleTVOS.platform" \
             --exclude "$n/Contents/Developer/Platforms/AppleTVSimulator.platform" \
             --exclude "$n/Contents/Developer/Platforms/XROS.platform" \
