@@ -174,7 +174,7 @@ jobs:
           missing=""
           for p in liblzma-dev zlib1g-dev libbz2-dev libxml2-dev libssl-dev libcurl4-openssl-dev libsqlite3-dev \
                    libncurses-dev uuid-dev pkg-config libimobiledevice-dev libplist-dev libusbmuxd-dev \
-                   libzip-dev libfuse3-dev libarchive-dev libgit2-dev poppler-utils libheif-examples ninja-build rsync \
+                   libzip-dev libfuse3-dev libarchive-dev libgit2-dev poppler-utils libheif-examples librsvg2-bin imagemagick webp ninja-build rsync \
                    libedit2 libncurses6 python3-venv zip unzip; do
             sudo apt-get install -y -qq --no-install-recommends "$p" > /dev/null 2>&1 || missing="$missing $p"
           done
@@ -321,6 +321,8 @@ jobs:
               2>&1 | tee -a "$ART/stage3-build.log" || rc=$?
           fi
           t=$(( $(date +%s) - s ))
+          miss=$(grep -oE "/usr/bin/env: .[^:]*.: No such file|command not found: [^ ]+|[a-zA-Z0-9_-]+: command not found" "$ART/stage3-build.log" | sort -u | head -10 | tr '\n' ' ' || true)
+          [ -z "$miss" ] || echo "::warning title=Stage 3 missing host tools::$miss"
           # x86Sim's xcodebuild runs Swift Build (sweetpad); its own log has the real errors
           swlog=$(grep -o '/[^ ]*sweetpad/results/[^ ]*\.log' "$ART/stage3-build.log" | tail -1 || true)
           [ -n "$swlog" ] || swlog=$(ls -t "$HOME"/.local/state/sweetpad/results/*build.log 2>/dev/null | head -1 || true)
