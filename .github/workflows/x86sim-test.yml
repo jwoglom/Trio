@@ -318,7 +318,11 @@ jobs:
               2>&1 | tee -a "$ART/stage3-build.log" || rc=$?
           fi
           t=$(( $(date +%s) - s ))
-          { grep -nE ": error:|^error:|^ *error: |Undefined symbol|PhaseScriptExecution failed" "$ART/stage3-build.log" | grep -v "var error" | head -40
+          # x86Sim's xcodebuild runs Swift Build (sweetpad); its own log has the real errors
+          for f in $(ls -t "$HOME"/.local/state/sweetpad/results/*build.log 2>/dev/null | head -3); do
+            cp "$f" "$ART/stage3-swbuild-$(basename "$f")"; cat "$f" >> "$ART/stage3-build.log"
+          done
+          { grep -nE ": error:|^error:|^ *error: |Undefined symbol|PhaseScriptExecution failed|[Ff]ailed|unable to|not found" "$ART/stage3-build.log" | grep -v "var error" | head -40
             grep -A12 "The following build commands failed" "$ART/stage3-build.log" | head -14; } > "$ART/stage3-first-errors.txt" || true
           if [ "$rc" = 0 ]; then echo "::notice title=Stage 3 build::PASS in ${t}s"
           else echo "::error title=Stage 3 build::FAIL (exit $rc) after ${t}s. First errors:%0A$(grep -v "BUILD FAILED" "$ART/stage3-first-errors.txt" | awk '!seen[substr($0, index($0,":")+1)]++' | head -22 | cut -c1-200 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"; exit 1; fi
