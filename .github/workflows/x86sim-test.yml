@@ -471,8 +471,65 @@ jobs:
           print(f"{n('tests')} tests, {n('failures')} failures, {n('errors')} errors, {n('skipped')} skipped")
           PY
           )
+          # name the failing tests (JUnit failure and error entries), first line of each message
+          fails=$(python3 - "$ART/stage5-junit.xml" <<'PY' 2>/dev/null | head -12 | cut -c1-300 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g' || true
+          import sys, xml.etree.ElementTree as ET
+          r = ET.parse(sys.argv[1]).getroot()
+          for tc in r.iter("testcase"):
+              for k in ("failure", "error"):
+                  f = tc.find(k)
+                  if f is not None:
+                      msg = (f.get("message") or f.text or "").strip().splitlines()
+                      print(f"{tc.get('classname')}.{tc.get('name')}: {msg[0] if msg else k}")
+          PY
+          )
+          [ -z "$fails" ] || echo "::warning title=Stage 5 failing tests::$fails"
           if [ "$rc" = 0 ]; then echo "::notice title=Stage 5 tests::PASS in ${t}s: $counts"
           else echo "::error title=Stage 5 tests::exit $rc after ${t}s: $counts"; exit 1; fi
+
+      # ---- Stage 6: Release build for real iPhones, as Trio's TestFlight lane builds it, with signing off -------
+      # Nothing is signed or uploaded: this only shows whether gym's build (scheme Trio, Release, generic/platform=iOS)
+      # compiles here. The runner's copy keeps stage 3's project fixes
+      - name: "Stage 6: Release archive for iPhone (no signing, no upload)"
+        id: archive
+        if: always() && steps.build.outcome == 'success'
+        working-directory: trio
+        run: |
+          s=$(date +%s); rc=0
+          mkdir -p /mnt/x86sim/release
+          xcodebuild archive -workspace Trio.xcworkspace -scheme Trio -configuration Release \
+            -destination "generic/platform=iOS" -archivePath /mnt/x86sim/release/Trio.xcarchive \
+            -derivedDataPath /mnt/x86sim/dd-release \
+            -onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution \
+            -skipPackagePluginValidation -skipMacroValidation \
+            COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER="" \
+            2>&1 | tee "$ART/stage6-archive.log" || rc=$?
+          t=$(( $(date +%s) - s ))
+          xn=$(grep -h "^x86sim: " "$ART/stage6-archive.log" | sort -u | head -6 | cut -c1-300 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g' || true)
+          [ -z "$xn" ] || echo "::warning title=Stage 6 x86sim notes::$xn"
+          app=$(ls -d /mnt/x86sim/release/Trio.xcarchive/Products/Applications/*.app 2>/dev/null | head -1 || true)
+          if [ -n "$app" ]; then
+            info=$( {
+              echo "app: $(basename "$app"), $(du -sh "$app" | cut -f1)"
+              python3 -I - "$app/Info.plist" <<'PY' || true
+          import plistlib, sys
+          d = plistlib.load(open(sys.argv[1], "rb"))
+          print("Info.plist:", ", ".join(f"{k}={d.get(k)}" for k in ("CFBundleIdentifier", "CFBundleShortVersionString", "DTPlatformName", "DTSDKName", "MinimumOSVersion", "DTXcode", "DTXcodeBuild")))
+          PY
+              exe=$(python3 -I -c 'import plistlib,sys; print(plistlib.load(open(sys.argv[1],"rb"))["CFBundleExecutable"])' "$app/Info.plist" 2>/dev/null || echo Trio)
+              echo "binary: $(file -b "$app/$exe" | cut -c1-160)"
+              echo "Frameworks: $(ls "$app/Frameworks" 2>/dev/null | wc -l); PlugIns: $(ls "$app/PlugIns" 2>/dev/null | tr '\n' ' '); Watch: $(ls "$app/Watch" 2>/dev/null | tr '\n' ' ')"
+              echo "signature dir: $([ -d "$app/_CodeSignature" ] && echo present || echo none)"
+              ls /mnt/x86sim/release/Trio.xcarchive/dSYMs 2>/dev/null | wc -l | sed 's/^/dSYMs: /'
+            } 2>&1 | cut -c1-300 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')
+            echo "::notice title=Stage 6 archive contents::$info"
+          fi
+          if [ "$rc" = 0 ] && [ -n "$app" ]; then echo "::notice title=Stage 6 Release archive::PASS in ${t}s"
+          else
+            errs=$(grep -nE "(error|fatal error):|\*\* ARCHIVE FAILED" "$ART/stage6-archive.log" | grep -v "^.*warning:" | sort -t: -k2 -u | head -15 | cut -c1-260 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g' || true)
+            echo "::error title=Stage 6 Release archive::FAIL (exit $rc) after ${t}s. First errors:%0A$errs"; exit 1
+          fi
 
       # ---- Always: collect and clean up ---------------------------------------------------------------------
       - name: Collect device captures
