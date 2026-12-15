@@ -316,9 +316,31 @@ jobs:
               -destination "generic/platform=iOS Simulator" -derivedDataPath "$DD" \
               -onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution \
               -skipPackagePluginValidation -skipMacroValidation \
-              COMPILER_INDEX_STORE_ENABLE=NO ARCHS=arm64 ONLY_ACTIVE_ARCH=YES "ARCHS[sdk=watchsimulator*]=arm64" "EXCLUDED_ARCHS[sdk=watchsimulator*]=x86_64" CODE_SIGN_IDENTITY="-" CODE_SIGN_STYLE=Manual \
+              COMPILER_INDEX_STORE_ENABLE=NO ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY="-" CODE_SIGN_STYLE=Manual \
               DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER="" \
               2>&1 | tee -a "$ART/stage3-build.log" || rc=$?
+          fi
+          if [ "$rc" != 0 ] && grep -q "Debug-watchsimulator/.*Objects-normal/x86_64/Binary" "$ART/stage3-build.log"; then
+            # what the watch link saw: the package product objects and their slices
+            dbg=$( { find "$DD/Build" -path '*watchsimulator*' -name 'G6SensorCore*.o' -not -path '*/Objects-normal/*' 2>/dev/null | head -6 | while read -r f; do echo "$f: $(file -b "$f" | cut -c1-120)"; done
+                     ls "$DD/Build/Intermediates.noindex/G6SensorCore.build/Debug-watchsimulator/G6SensorCore-t.build/Objects-normal/x86_64" 2>/dev/null | head -8 | tr '\n' ' '; echo
+                     grep -o 'G6SensorCore[^ "\\]*\.o[^ "\\]*' "$(ls -t "$HOME"/.local/state/sweetpad/results/*build.log 2>/dev/null | head -1)" 2>/dev/null | sort | uniq -c | head -10; } 2>&1 | cut -c1-200 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g' || true)
+            echo "::warning title=Stage 3 watch x86_64 link::$dbg"
+            # test-only workaround on this runner: keep watch simulator builds arm64 in every project's own settings, then build again
+            n=0
+            for f in $(find . -name project.pbxproj -not -path './Pods/*'); do
+              python3 -I -c 'import sys,re; p=sys.argv[1]; s=open(p).read(); t=re.sub(r"(\n(\s*)buildSettings = \{\n)", lambda m: m.group(1)+m.group(2)+"\t\"EXCLUDED_ARCHS[sdk=watchsimulator*]\" = x86_64;\n", s); open(p,"w").write(t)' "$f"; n=$((n+1))
+            done
+            echo "::warning title=Stage 3 retry::watch link failed for x86_64; excluded x86_64 for watchsimulator in $n project files and built again"
+            rc=0
+            xcodebuild build-for-testing -workspace Trio.xcworkspace -scheme "Trio Tests" \
+              -destination "generic/platform=iOS Simulator" -derivedDataPath "$DD" \
+              -onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution \
+              -skipPackagePluginValidation -skipMacroValidation \
+              COMPILER_INDEX_STORE_ENABLE=NO ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY="-" CODE_SIGN_STYLE=Manual \
+              DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER="" \
+              2>&1 | tee "$ART/stage3-build-retry.log" || rc=$?
+            cat "$ART/stage3-build-retry.log" >> "$ART/stage3-build.log"
           fi
           t=$(( $(date +%s) - s ))
           miss=$(grep -oE "/usr/bin/env: .[^:]*.: No such file|command not found: [^ ]+|[a-zA-Z0-9_-]+: command not found" "$ART/stage3-build.log" | sort -u | head -10 | tr '\n' ' ' || true)
