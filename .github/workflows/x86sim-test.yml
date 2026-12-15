@@ -1,5 +1,5 @@
 # Trial: build and test Trio on a GitHub-hosted x86-64 Linux runner with x86Sim
-# (https://github.com/x86sim/x86sim). Experimental, for this fork's x86sim-spike branch only.
+# (https://github.com/x86sim/x86sim). Experimental, for this fork's x86sim branch only.
 #
 # Stages, each reported as an annotation and in the job summary:
 #   1. Simulator: install x86Sim, fetch iOS 27.2 from Apple's public catalogue, boot one iPhone, screenshot it.
@@ -14,7 +14,7 @@ name: x86sim test
 
 on:
   push:
-    branches: [x86sim-spike]
+    branches: [x86sim-spike] # the x86sim branch
   workflow_dispatch:
 
 permissions:
@@ -22,11 +22,11 @@ permissions:
   actions: write # read and delete this run's own artifacts (the encrypted Xcode parts)
 
 concurrency:
-  group: x86sim-spike
+  group: x86sim-test
   cancel-in-progress: true
 
 env:
-  # x86Sim's own scripts and action, pinned to the commit read for this spike (2026-12-14)
+  # x86Sim's own scripts and action, pinned to the commit read for this test (2026-12-14)
   X86SIM_REF: 9070fb2b0a0d09bf1733c6d5e441f365a127bbfd
   X86SIM_CI_RUNTIME: 24B8117 # iOS 27.2
   X86SIM_CI_MODEL: iPhone 17 Pro
@@ -107,7 +107,8 @@ jobs:
           retention-days: 1
           compression-level: 0
 
-  spike:
+  linux:
+    name: Linux with x86Sim
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     steps:
@@ -175,8 +176,13 @@ jobs:
         run: |
           # x86Sim builds xtool (and its unxip) from source during SDK setup: it needs these C headers
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends liblzma-dev zlib1g-dev libbz2-dev libxml2-dev \
-            libssl-dev libcurl4-openssl-dev libsqlite3-dev libncurses-dev uuid-dev pkg-config > /dev/null
+          missing=""
+          for p in liblzma-dev zlib1g-dev libbz2-dev libxml2-dev libssl-dev libcurl4-openssl-dev libsqlite3-dev \
+                   libncurses-dev uuid-dev pkg-config libimobiledevice-dev libplist-dev libusbmuxd-dev \
+                   libimobiledevice-glue-dev libzip-dev libfuse3-dev libarchive-dev libgit2-dev; do
+            sudo apt-get install -y -qq --no-install-recommends "$p" > /dev/null 2>&1 || missing="$missing $p"
+          done
+          [ -z "$missing" ] || echo "::warning title=Build headers::not installed:$missing"
 
       # ---- Stage 2 runs before the runtime download, so an SDK problem shows in minutes ----
       - name: "Stage 2: Xcode SDK"
@@ -382,7 +388,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: x86sim-spike
+          name: x86sim-test
           path: /mnt/x86sim/artifacts
           retention-days: 14
           if-no-files-found: ignore
