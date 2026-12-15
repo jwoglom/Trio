@@ -322,7 +322,7 @@ jobs:
           fi
           if [ "$rc" != 0 ] && grep -q "Debug-watchsimulator/.*Objects-normal/x86_64/Binary" "$ART/stage3-build.log"; then
             # what the watch link saw: the package product objects and their slices
-            dbg=$( { find "$DD/Build" -path '*watchsimulator*' -name 'G6SensorCore*.o' -not -path '*/Objects-normal/*' 2>/dev/null | head -6 | while read -r f; do echo "$f: $(file -b "$f" | cut -c1-120)"; done
+            dbg=$( { find "$DD/Build/Products" -name 'G6SensorCore*.o' 2>/dev/null | head -6 | xargs -r python3 -I "$GITHUB_WORKSPACE/trio/.github/x86sim/arinfo.py"
                      ls "$DD/Build/Intermediates.noindex/G6SensorCore.build/Debug-watchsimulator/G6SensorCore-t.build/Objects-normal/x86_64" 2>/dev/null | head -8 | tr '\n' ' '; echo
                      grep -o 'G6SensorCore[^ "\\]*\.o[^ "\\]*' "$(ls -t "$HOME"/.local/state/sweetpad/results/*build.log 2>/dev/null | head -1)" 2>/dev/null | sort | uniq -c | head -10; } 2>&1 | cut -c1-200 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g' || true)
             echo "::warning title=Stage 3 watch x86_64 link::$dbg"
@@ -341,6 +341,12 @@ jobs:
               DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER="" \
               2>&1 | tee "$ART/stage3-build-retry.log" || rc=$?
             cat "$ART/stage3-build-retry.log" >> "$ART/stage3-build.log"
+            if [ "$rc" != 0 ]; then
+              sw=$(ls -t "$HOME"/.local/state/sweetpad/results/*build.log 2>/dev/null | head -1 || true)
+              ldl=$( { grep -o '"commandLineDisplayString":"[^"]*ld64[^"]*G6SensorKit.framework/G6SensorKit[^"]*' "$sw" 2>/dev/null | head -1 | tr ' ' '\n' | grep -E 'G6SensorCore|filelist|-r$|-arch|all_load' | head -12
+                       grep -E 'error:.*' "$ART/stage3-build-retry.log" | sort -u | head -12; } 2>&1 | cut -c1-220 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g' || true)
+              echo "::warning title=Stage 3 retry errors::$ldl"
+            fi
           fi
           t=$(( $(date +%s) - s ))
           miss=$(grep -oE "/usr/bin/env: .[^:]*.: No such file|command not found: [^ ]+|[a-zA-Z0-9_-]+: command not found" "$ART/stage3-build.log" | sort -u | head -10 | tr '\n' ' ' || true)
@@ -355,8 +361,9 @@ jobs:
           else
             echo "::warning title=Stage 3 Swift Build log::not found ($swlog); state dir: $(find "$HOME/.local/state" -maxdepth 3 2>/dev/null | head -20 | tr '\n' ' ')"
           fi
-          { grep -nE ": error:|^error:|^ *error: |Undefined symbol|PhaseScriptExecution failed|[Ff]ailed|unable to|not found" "$ART/stage3-build.log" | grep -v "var error" | head -40
-            grep -A12 "The following build commands failed" "$ART/stage3-build.log" | head -14; } > "$ART/stage3-first-errors.txt" || true
+          errlog="$ART/stage3-build.log"; [ ! -f "$ART/stage3-build-retry.log" ] || errlog="$ART/stage3-build-retry.log"
+          { grep -nE ": error:|^error:|^ *error: |Undefined symbol|PhaseScriptExecution failed|[Ff]ailed|unable to|not found" "$errlog" | grep -v "var error" | head -40
+            grep -A12 "The following build commands failed" "$errlog" | head -14; } > "$ART/stage3-first-errors.txt" || true
           if [ "$rc" = 0 ]; then echo "::notice title=Stage 3 build::PASS in ${t}s"
           else echo "::error title=Stage 3 build::FAIL (exit $rc) after ${t}s. First errors:%0A$(grep -v "BUILD FAILED" "$ART/stage3-first-errors.txt" | awk '!seen[substr($0, index($0,":")+1)]++' | head -22 | cut -c1-200 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"; exit 1; fi
 
