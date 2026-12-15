@@ -1254,6 +1254,7 @@ func onMain<T>(_ read: @MainActor() -> T) -> T {
         #expect(handBacks() == 1)
         try await Task.sleep(nanoseconds: 350_000_000)
         #expect(handBacks() == 1, "unreachable: the queued copy is enough")
+        world.transport.phoneEpoch = 1
         world.transport.isReachable = true
         try await Task.sleep(nanoseconds: 350_000_000)
         await world.host.serially {}
@@ -1263,6 +1264,28 @@ func onMain<T>(_ read: @MainActor() -> T) -> T {
         let acked = handBacks()
         try await Task.sleep(nanoseconds: 350_000_000)
         #expect(handBacks() == acked)
+    }
+
+    @Test("A hand-back whose ack never arrives ends once the phone answers from a later epoch (W17a)") func handBackEndsAtPhoneEpoch(
+    ) async throws {
+        let world = LoanFixture()
+        world.handBackResend = 0.1
+        world.host = world.makeHost()
+        try await world.startLoan()
+        await world.reading(160)
+        world.transport.phoneEpoch = 1
+        await world.host.endTapped()
+        try await Task.sleep(nanoseconds: 350_000_000)
+        await world.host.serially {}
+        #expect(world.host.state == .returning(epoch: 1), "the phone has not taken the hand-back yet")
+        world.transport.phoneEpoch = 2
+        try await Task.sleep(nanoseconds: 350_000_000)
+        await world.host.serially {}
+        #expect(world.host.state == .idle(epoch: 1))
+        #expect(world.logShipments == 1)
+        let ended = world.transport.messages.filter { $0.kind == .handBack }.count
+        try await Task.sleep(nanoseconds: 350_000_000)
+        #expect(world.transport.messages.filter { $0.kind == .handBack }.count == ended)
     }
 
     @Test(

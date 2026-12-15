@@ -35,7 +35,7 @@ At each step the table shows what is persisted and what happens if a message is 
 |---|---|---|---|---|
 | 1 | Watch | User taps End. The watch checks that the phone is reachable and that preconditions hold (no bolus running, no unconfirmed command). | — | Unreachable: refused with "Bring your iPhone close to end". Still `holding`. |
 | 2 | Watch | Cancels the temp. `releaseControl()`. Persists `returning(e)`. Sends `handBack(e, allUnsentRecords, odometer)`. | watch `returning(e)` | Crash after persist: relaunch resends the hand-back. The watch never takes control again in `returning`. |
-| 3 | Phone | Persists the records (merge by identifier), then persists `takingBack(e)`, then sends the ack. | phone `takingBack(e)` | Ack lost: the watch resends and the phone re-acks idempotently. |
+| 3 | Phone | Persists the records (merge by identifier), then persists `takingBack(e)`, then sends the ack. | phone `takingBack(e)` | Ack lost: the watch resends and the phone re-acks idempotently. With each resend the watch asks the phone's epoch, and one past `e` ends the hand-back without the ack. |
 | 4 | Phone | `takeControl()`, odometer audit, persists `home(e+1)`, resumes the loop. | phone `home(e+1)` | Pod unreachable: stays `takingBack` and alerts. Zero commanders until the pod answers. |
 | 5 | Watch | Receives the ack and persists `idle`. | watch `idle` | — |
 

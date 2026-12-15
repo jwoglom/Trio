@@ -164,9 +164,19 @@ import Testing
         #expect(effects == [.persist(.holding(epoch: 4)), .alert(.endRefused(.releaseRefused))])
     }
 
-    @Test("W17 returning + no ack yet: resend the hand-back") func w17() {
-        let (_, effects) = decide(.returning(epoch: 4), .handBackUnacknowledged)
+    @Test("W17 returning + no ack yet: resend the hand-back", arguments: [nil, 3, 4] as [Int64?]) func w17(
+        phoneEpoch: Int64?
+    ) {
+        let (state, effects) = decide(.returning(epoch: 4), .handBackUnacknowledged(phoneEpoch: phoneEpoch))
+        #expect(state == .returning(epoch: 4))
         #expect(effects == [.send(F.message(4, .handBack))])
+    }
+
+    @Test("W17a returning + no ack yet, the phone past this loan: idle, as at the ack") func w17a() {
+        let (state, effects) = decide(.returning(epoch: 4), .handBackUnacknowledged(phoneEpoch: 5))
+        #expect(state == .idle(epoch: 4))
+        #expect(effects == [.persist(.idle(epoch: 4)), .disarm(.watchNotLooping)])
+        #expect(decide(.holding(epoch: 4), .handBackUnacknowledged(phoneEpoch: 5)).1.isEmpty)
     }
 
     @Test("W18 returning + ack: idle, disarm not-looping after persist") func w18() {

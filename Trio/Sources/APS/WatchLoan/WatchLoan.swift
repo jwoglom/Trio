@@ -128,7 +128,8 @@ enum WatchSideLoanEvent: Equatable, Hashable {
     case takeControlResult(succeeded: Bool)
     case endTapped
     case releaseResult(released: Bool)
-    case handBackUnacknowledged
+    /// `phoneEpoch` is the phone's answer to a status query, nil when it didn't answer.
+    case handBackUnacknowledged(phoneEpoch: Int64?)
     case foreignPodSession
     case stopAcknowledged
     /// `phoneEpoch` is the phone's answer, nil when it didn't answer. `podSessionForeign` and `kitHasControl` are read
@@ -461,8 +462,10 @@ enum WatchLoan {
                 return (state, [])
             }
 
-        case .handBackUnacknowledged:
+        case let .handBackUnacknowledged(phoneEpoch):
             guard case let .returning(epoch) = state else { return (state, []) }
+            // a phone past this loan has the hand-back: its acknowledgement was lost or is still queued
+            if let phoneEpoch, phoneEpoch > epoch { return handedBack(epoch: epoch) }
             return (state, [.send(WatchLoanMessage(epoch: epoch, kind: .handBack))])
 
         case .foreignPodSession:
@@ -509,6 +512,11 @@ enum WatchLoan {
         }
     }
 
+    private static func handedBack(epoch: Int64) -> (WatchLoanState, [WatchSideLoanEffect]) {
+        let next = WatchLoanState.idle(epoch: epoch)
+        return (next, [.persist(next), .disarm(.watchNotLooping)])
+    }
+
     private static func watchReceived(
         _ state: WatchLoanState,
         _ message: WatchLoanMessage,
@@ -552,8 +560,7 @@ enum WatchLoan {
 
         case .handBackAck:
             guard case let .returning(epoch) = state, epoch == message.epoch else { return (state, []) }
-            let next = WatchLoanState.idle(epoch: epoch)
-            return (next, [.persist(next), .disarm(.watchNotLooping)])
+            return handedBack(epoch: epoch)
 
         case .statusQuery:
             return (state, [.send(WatchLoanMessage(epoch: state.epoch, kind: .status(state)))])

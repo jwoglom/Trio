@@ -96,7 +96,7 @@ States: `idle(epoch)`, `requesting(epoch, requestID)`, `holding(epoch)`, `return
 
 Events:
 - `startTapped`, `requestTimedOut` (120 s), `received(message)`, `receivedStop(stop)`.
-- `takeControlResult`, `endTapped`, `releaseResult`, `handBackUnacknowledged` (resend timer), `foreignPodSession` (reported by the kit), `stopAcknowledged`.
+- `takeControlResult`, `endTapped`, `releaseResult`, `handBackUnacknowledged` (resend timer, with the phone's answer to a status query), `foreignPodSession` (reported by the kit), `stopAcknowledged`.
 - `relaunched(lastCycleAt, phoneEpoch, podSessionForeign, kitHasControl)`. The last two are read from the kit's persisted state, never by taking control.
 
 "Stop(r)" below means:
@@ -124,7 +124,8 @@ The release result then sends `stop(e, released: true)` (W35).
 | W14 | `holding` | End refused | — | alert endRefused(reason) | `w14` |
 | W15 | `returning(e)` | `releaseResult(true)` | — | send `handBack(e)` | `w15` |
 | W16 | `returning(e)` | `releaseResult(false)` | `holding(e)` | persist, alert endRefused(releaseRefused) | `w16` |
-| W17 | `returning(e)` | `handBackUnacknowledged` | — | send `handBack(e)` | `w17` |
+| W17 | `returning(e)` | `handBackUnacknowledged(phoneEpoch ≤ e or no answer)` | — | send `handBack(e)` | `w17` |
+| W17a | `returning(e)` | `handBackUnacknowledged(phoneEpoch > e)` | `idle(e)` | persist, disarm watchNotLooping: a phone past the loan has the hand-back | `w17a` |
 | W18 | `returning(e)` | `handBackAck(e)` | `idle(e)` | persist, disarm watchNotLooping | `w18` |
 | W19 | `holding(e)` | `revoke(n > e)` | `stopped(e, superseded)` | Stop(superseded) | `w19` |
 | W20 | `returning(e)` | `revoke(n > e)` | `stopped(e, superseded)` | Stop(superseded) | `w20` |

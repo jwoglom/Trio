@@ -223,7 +223,7 @@ struct LoanWorld: Hashable {
     mutating func recover() {
         settle()
         if case .requesting = watch { onWatch(.requestTimedOut) }
-        if case .returning = watch { onWatch(.handBackUnacknowledged) }
+        if case .returning = watch { onWatch(.handBackUnacknowledged(phoneEpoch: phone.epoch)) }
         if case let .lending(epoch, _) = phone, watch == .holding(epoch: epoch) {
             toPhone.append(WatchLoanMessage(epoch: epoch, kind: .records))
         }

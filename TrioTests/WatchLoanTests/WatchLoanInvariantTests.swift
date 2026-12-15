@@ -41,7 +41,9 @@ import Testing
         if world.requestCount < requests { event { $0.onWatch(.startTapped, crashAfter: $1) } }
         event { $0.onWatch(.requestTimedOut, crashAfter: $1) }
         event { $0.onWatch(.endTapped, crashAfter: $1) }
-        event { $0.onWatch(.handBackUnacknowledged, crashAfter: $1) }
+        event { $0.onWatch(.handBackUnacknowledged(phoneEpoch: nil), crashAfter: $1) }
+        event { let answer = $0.phone.epoch
+            $0.onWatch(.handBackUnacknowledged(phoneEpoch: answer), crashAfter: $1) }
         event { $0.onWatch(.stopAcknowledged, crashAfter: $1) }
         for index in world.toPhone.indices { event { $0.deliverToPhone(index, crashAfter: $1) } }
         for index in world.toWatch.indices { event { $0.deliverToWatch(index, crashAfter: $1) } }

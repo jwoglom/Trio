@@ -598,6 +598,11 @@ actor WatchLoanCoordinator {
             message: message
         )
         guard let data = try? WatchLoanWire.encode(envelope) else { return }
+        let kind = String(describing: message.kind).prefix { $0 != "(" }
+        info(
+            .watch,
+            "Watch loan message sent: \(kind), epoch \(message.epoch), watch reachable: \(host.transport?.isReachable ?? false)"
+        )
         host.transport?.send([WatchLoanWireKey.message: data])
     }
 

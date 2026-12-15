@@ -414,7 +414,8 @@ final class NoBackgroundActivity: LoanBackgroundActivity {
     }
 
     /// Until the phone acknowledges, the hand-back goes again while the phone is reachable (W17); an unreachable phone
-    /// gets the queued copy once it connects.
+    /// gets the queued copy once it connects. The phone's acknowledgement is a push, which can wait in its queue long
+    /// after the phone took the pump back, so the phone is asked for its epoch first (W17a).
     private func resendHandBack(epoch: Int64) {
         handBackTimer?.cancel()
         let interval = env.handBackResendInterval
@@ -423,7 +424,12 @@ final class NoBackgroundActivity: LoanBackgroundActivity {
                 try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
                 guard !Task.isCancelled, let self, case let .returning(current) = state, current == epoch else { return }
                 if env.transport.isReachable {
-                    await handle(.handBackUnacknowledged)
+                    let phoneEpoch = await askPhoneEpoch()
+                    WatchLogger.shared.info(
+                        .connectivity,
+                        "Hand-back of epoch \(epoch) not acknowledged; phone epoch \(phoneEpoch.map(String.init) ?? "no answer")"
+                    )
+                    await handle(.handBackUnacknowledged(phoneEpoch: phoneEpoch))
                     return
                 }
             }
