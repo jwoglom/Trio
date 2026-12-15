@@ -312,6 +312,9 @@ jobs:
           # G6SensorCore); x86Sim's Swift Build does not. Add them on this runner's copy only
           lp=$(python3 -I "$GITHUB_WORKSPACE/trio/.github/x86sim/link-package-products.py" $(find . -name project.pbxproj -not -path './Pods/*') 2>&1 || true)
           [ -z "$lp" ] || echo "::notice title=Stage 3 package products::$(echo "$lp" | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"
+          # TandemKit's Stamp Git Commit phase failed at its PlistBuddy Add on this runner: report the cause instead of stopping
+          st=$(python3 -I "$GITHUB_WORKSPACE/trio/.github/x86sim/soften-stamp.py" TandemKit/TandemKit.xcodeproj/project.pbxproj 2>&1 || true)
+          [ -z "$st" ] || echo "::notice title=Stage 3 script phases::$st"
           rc=0
           xcodebuild -resolvePackageDependencies -workspace Trio.xcworkspace -scheme "Trio Tests" \
             -onlyUsePackageVersionsFromResolvedFile 2>&1 | tee -a "$ART/stage3-build.log" || rc=$?
@@ -325,6 +328,9 @@ jobs:
               2>&1 | tee -a "$ART/stage3-build.log" || rc=$?
           fi
           t=$(( $(date +%s) - s ))
+          sp=$( { grep -h "x86sim-stamp" "$ART/stage3-build.log" $(ls -t "$HOME"/.local/state/sweetpad/results/*build.log 2>/dev/null | head -1) 2>/dev/null | grep -o 'x86sim-stamp[^"\\]*' | sort -u | head -4
+                  grep -A20 "^PhaseScriptExecution" "$ART/stage3-build.log" | grep -vE "^\s*(cd|export|builtin) " | head -30; } 2>&1 | cut -c1-220 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g' || true)
+          [ -z "$sp" ] || echo "::warning title=Stage 3 script phase output::$sp"
           miss=$(grep -oE "/usr/bin/env: .[^:]*.: No such file|command not found: [^ ]+|[a-zA-Z0-9_-]+: command not found" "$ART/stage3-build.log" | sort -u | head -10 | tr '\n' ' ' || true)
           [ -z "$miss" ] || echo "::warning title=Stage 3 missing host tools::$miss"
           # x86Sim's xcodebuild runs Swift Build (sweetpad); its own log has the real errors
