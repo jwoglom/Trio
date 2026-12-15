@@ -264,14 +264,23 @@ jobs:
             src=/mnt/x86sim/xcode/Xcode.app
             echo "::notice title=Stage 2 unpack::$(du -sh "$src" | cut -f1) Xcode.app unpacked, $(( $(date +%s) - s ))s into stage 2"
           fi
+          tailnote() { tail -n "${2:-25}" "$1" 2>/dev/null | cut -c1-220 | sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g'; }
           rc=0
-          {
-            x86sim dev setup swift
-            x86sim dev setup sdk --xip "$src"
-            x86sim dev setup swiftbuild
-            x86sim dev setup
-            x86sim dev status
-          } 2>&1 | tee "$ART/stage2-sdk.log" || rc=$?
+          for cmd in "dev setup swift" "dev setup sdk --xip $src" "dev setup swiftbuild" "dev setup" "dev status"; do
+            log="$ART/stage2-$(echo "$cmd" | awk '{print $3 ? $3 : $2}').log"
+            c=0; x86sim $cmd > "$log" 2>&1 || c=$?
+            cat "$log" >> "$ART/stage2-sdk.log"
+            if [ "$c" != 0 ]; then
+              rc=$c
+              echo "::warning title=Stage 2 x86sim ${cmd%% --xip*}::exit $c. Tail:%0A$(tailnote "$log")"
+            fi
+          done
+          bundle="$HOME/.config/swiftpm/swift-sdks/darwin.artifactbundle"
+          if [ ! -e "$bundle" ]; then
+            rc=${rc/#0/1}
+            echo "::warning title=Stage 2 SDK bundle::missing $bundle. Status tail:%0A$(tailnote "$ART/stage2-status.log" 40)"
+            echo "::warning title=Stage 2 sdk log::$(tailnote "$ART/stage2-sdk.log" 40)"
+          fi
           rm -rf /mnt/x86sim/Xcode.xip /mnt/x86sim/xcode
           # x86Sim's xcodebuild, xcrun and friends: its dev bin dir, and the same wrappers written to a dir of ours
           mkdir -p /mnt/x86sim/devbin
