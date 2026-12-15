@@ -292,6 +292,39 @@ jobs:
           if [ "$rc" = 0 ]; then echo "::notice title=Stage 2 Xcode SDK::PASS in $(( $(date +%s) - s ))s"; echo "ready=true" >> "$GITHUB_OUTPUT"
           else echo "::error title=Stage 2 Xcode SDK::FAIL: $(grep -iE 'error|fail' "$ART/stage2-sdk.log" | tail -4 | tr '\n' ' ' | cut -c1-600)"; exit 1; fi
 
+      # ---- Stage 3 builds right after the SDK (generic destination), so a build problem shows before the runtime download ----
+      # ---- Stage 3: build -----------------------------------------------------------------------------------
+      - name: "Stage 3: build Trio for testing"
+        id: build
+        if: steps.sdk.outputs.ready == 'true'
+        working-directory: trio
+        run: |
+          set -o pipefail
+          s=$(date +%s)
+          if ! command -v xcodebuild >/dev/null; then
+            echo "::error title=Stage 3 build::FAIL: no xcodebuild on PATH after stage 2 ($PATH)"; exit 1
+          fi
+          xcodebuild -version 2>&1 | tee "$ART/stage3-build.log" || true
+          rc=0
+          xcodebuild -resolvePackageDependencies -workspace Trio.xcworkspace -scheme "Trio Tests" \
+            -onlyUsePackageVersionsFromResolvedFile 2>&1 | tee -a "$ART/stage3-build.log" || rc=$?
+          if [ "$rc" = 0 ]; then
+            xcodebuild build-for-testing -workspace Trio.xcworkspace -scheme "Trio Tests" \
+              -destination "generic/platform=iOS Simulator" -derivedDataPath "$DD" \
+              -onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution \
+              -skipPackagePluginValidation -skipMacroValidation \
+              COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGN_IDENTITY="-" CODE_SIGN_STYLE=Manual \
+              DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER="" \
+              2>&1 | tee -a "$ART/stage3-build.log" || rc=$?
+          fi
+          t=$(( $(date +%s) - s ))
+          { grep -nE ": error:|^error:|^ *error: |Undefined symbol|PhaseScriptExecution failed" "$ART/stage3-build.log" | grep -v "var error" | head -40
+            grep -A12 "The following build commands failed" "$ART/stage3-build.log" | head -14; } > "$ART/stage3-first-errors.txt" || true
+          if [ "$rc" = 0 ]; then echo "::notice title=Stage 3 build::PASS in ${t}s"
+          else echo "::error title=Stage 3 build::FAIL (exit $rc) after ${t}s. First errors:%0A$(grep -v "BUILD FAILED" "$ART/stage3-first-errors.txt" | awk '!seen[substr($0, index($0,":")+1)]++' | head -22 | cut -c1-200 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"; exit 1; fi
+
+
+      # ---- Stage 1 continued: runtime and boot, needed for stages 4 and 5 ----
       - name: "Stage 1: runtime, pre-translation, base device"
         id: prepare
         run: |
@@ -343,40 +376,10 @@ jobs:
           test -s "$ART/stage1-home.png"
           echo "::notice title=Stage 1c boot::PASS, $PHONE at its home screen in $(( $(date +%s) - s ))s, $how, screenshot saved"
 
-      # ---- Stage 2: Xcode SDK -------------------------------------------------------------------------------
-      # ---- Stage 3: build -----------------------------------------------------------------------------------
-      - name: "Stage 3: build Trio for testing"
-        id: build
-        if: steps.sdk.outputs.ready == 'true' && steps.boot.outcome == 'success'
-        working-directory: trio
-        run: |
-          set -o pipefail
-          s=$(date +%s)
-          if ! command -v xcodebuild >/dev/null; then
-            echo "::error title=Stage 3 build::FAIL: no xcodebuild on PATH after stage 2 ($PATH)"; exit 1
-          fi
-          xcodebuild -version 2>&1 | tee "$ART/stage3-build.log" || true
-          rc=0
-          xcodebuild -resolvePackageDependencies -workspace Trio.xcworkspace -scheme "Trio Tests" \
-            -onlyUsePackageVersionsFromResolvedFile 2>&1 | tee -a "$ART/stage3-build.log" || rc=$?
-          if [ "$rc" = 0 ]; then
-            xcodebuild build-for-testing -workspace Trio.xcworkspace -scheme "Trio Tests" \
-              -destination "platform=iOS Simulator,name=$PHONE" -derivedDataPath "$DD" \
-              -onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution \
-              -skipPackagePluginValidation -skipMacroValidation \
-              COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGN_IDENTITY="-" CODE_SIGN_STYLE=Manual \
-              DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER="" \
-              2>&1 | tee -a "$ART/stage3-build.log" || rc=$?
-          fi
-          t=$(( $(date +%s) - s ))
-          grep -nE ": error:|^error:|Undefined symbol|PhaseScriptExecution failed|The following build commands failed|BUILD FAILED" "$ART/stage3-build.log" | head -40 > "$ART/stage3-first-errors.txt" || true
-          if [ "$rc" = 0 ]; then echo "::notice title=Stage 3 build::PASS in ${t}s"
-          else echo "::error title=Stage 3 build::FAIL (exit $rc) after ${t}s. First errors: $(grep -v "BUILD FAILED" "$ART/stage3-first-errors.txt" | awk '!seen[substr($0, index($0,":")+1)]++' | head -8 | tr "\n" " " | cut -c1-900)"; exit 1; fi
-
       # ---- Stage 4: install, launch, screenshot -------------------------------------------------------------
       - name: "Stage 4: install, launch and screenshot Trio"
         id: run
-        if: steps.build.outcome == 'success'
+        if: steps.build.outcome == 'success' && steps.boot.outcome == 'success'
         run: |
           app="$DD/Build/Products/Debug-iphonesimulator/Trio.app"
           bid=$(python3 -c 'import plistlib,sys; print(plistlib.load(open(sys.argv[1],"rb"))["CFBundleIdentifier"])' "$app/Info.plist")
@@ -392,7 +395,7 @@ jobs:
       # ---- Stage 5: unit tests ------------------------------------------------------------------------------
       - name: "Stage 5: run the TrioTests target"
         id: tests
-        if: steps.build.outcome == 'success'
+        if: steps.build.outcome == 'success' && steps.boot.outcome == 'success'
         run: |
           s=$(date +%s)
           run=$(ls "$DD"/Build/Products/*.xctestrun | head -1)
