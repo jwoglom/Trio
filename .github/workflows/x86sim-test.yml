@@ -301,6 +301,7 @@ jobs:
         run: |
           set -o pipefail
           s=$(date +%s)
+          trap 'c=$?; [ "$c" = 0 ] || echo "::error title=Stage 3 exited::exit $c at: $BASH_COMMAND. Build log tail:%0A$(tail -n 25 "$ART/stage3-build.log" 2>/dev/null | cut -c1-200 | sed ":a;N;\$!ba;s/%/%25/g;s/\n/%0A/g")"' EXIT
           # Swift Build runs tools under bwrap: allow unprivileged user namespaces (x86Sim's prepare does the same later)
           [ ! -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] || sudo -n sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
           if ! command -v xcodebuild >/dev/null; then
@@ -321,8 +322,8 @@ jobs:
           fi
           t=$(( $(date +%s) - s ))
           # x86Sim's xcodebuild runs Swift Build (sweetpad); its own log has the real errors
-          swlog=$(grep -o '/[^ ]*sweetpad/results/[^ ]*\.log' "$ART/stage3-build.log" | tail -1)
-          [ -n "$swlog" ] || swlog=$(find "$HOME/.local/state" -name '*build.log' -newer "$ART/stage3-build.log" 2>/dev/null | head -1)
+          swlog=$(grep -o '/[^ ]*sweetpad/results/[^ ]*\.log' "$ART/stage3-build.log" | tail -1 || true)
+          [ -n "$swlog" ] || swlog=$(ls -t "$HOME"/.local/state/sweetpad/results/*build.log 2>/dev/null | head -1 || true)
           if [ -n "$swlog" ] && [ -f "$swlog" ]; then
             cp "$swlog" "$ART/stage3-swbuild.log"
             echo "::warning title=Stage 3 Swift Build log tail::$(sed 's/\x1b\[[0-9;]*m//g' "$swlog" | grep -v '^\s*$' | tail -n 40 | cut -c1-220 | sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g')"
