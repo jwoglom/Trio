@@ -171,6 +171,78 @@ jobs:
           v=$("$X86SIM_CI_DIR/bin/x86sim" --version 2>&1 | head -1 || true)
           echo "::notice title=Stage 1a install::PASS, x86Sim $v in $(( $(date +%s) - s ))s"
 
+      # ---- Stage 2 runs before the runtime download, so an SDK problem shows in minutes ----
+      - name: "Stage 2: Xcode SDK"
+        id: sdk
+        if: steps.install.outcome == 'success'
+        env:
+          XIP_URL: ${{ secrets.X86SIM_XCODE_XIP_URL }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          tailnote() { tail -n "${2:-25}" "$1" 2>/dev/null | cut -c1-220 | sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g' || true; }
+          trap 'c=$?; [ "$c" = 0 ] || echo "::error title=Stage 2 exited::exit $c near line $LINENO. Log tail:%0A$(tailnote "$ART/stage2-sdk.log" 30)"' EXIT
+          s=$(date +%s)
+          src=""
+          if [ -n "$XIP_URL" ]; then
+            curl -fL --retry 3 --silent --show-error -o /mnt/x86sim/Xcode.xip "$XIP_URL"
+            src=/mnt/x86sim/Xcode.xip
+          else
+            # the macOS job's encrypted Xcode: wait for it, then unpack it with this job's private key
+            id=""
+            for i in $(seq 1 120); do
+              id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[] | select(.name=="x86sim-xcode-enc") | .id' | head -1)
+              [ -n "$id" ] && break
+              st=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.name|startswith("Xcode SDK")) | .status + " " + (.conclusion // "")')
+              case "$st" in completed*) break ;; esac
+              sleep 30
+            done
+            if [ -z "$id" ]; then
+              echo "::error title=Stage 2 Xcode SDK::FAIL: no encrypted Xcode from the macOS job (its state: ${st:-unknown}) after $(( $(date +%s) - s ))s"
+              exit 1
+            fi
+            echo "::notice title=Stage 2 hand-off::encrypted Xcode ready after $(( $(date +%s) - s ))s of waiting"
+            enc=/mnt/x86sim/enc; mkdir -p "$enc" /mnt/x86sim/xcode
+            curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -o "$enc/parts.zip" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip"
+            unzip -q "$enc/parts.zip" -d "$enc" && rm -f "$enc/parts.zip"
+            read -r k iv < <(openssl pkeyutl -decrypt -inkey "$RUNNER_TEMP/key/priv.pem" -in "$enc/key.enc") || true
+            [ -n "$k" ] && [ -n "$iv" ] || { echo "::error title=Stage 2 Xcode SDK::FAIL: could not decrypt the hand-off key"; exit 1; }
+            cat "$enc"/xcode.tzst.enc.* | openssl enc -d -aes-256-cbc -K "$k" -iv "$iv" | zstd -d -q | tar -C /mnt/x86sim/xcode -xf -
+            unset k iv
+            rm -rf "$enc"
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" || true
+            src=/mnt/x86sim/xcode/Xcode.app
+            echo "::notice title=Stage 2 unpack::$(du -sh "$src" | cut -f1) Xcode.app unpacked, $(( $(date +%s) - s ))s into stage 2"
+          fi
+          rc=0
+          for cmd in "dev setup swift" "dev setup sdk --xip $src" "dev setup swiftbuild" "dev setup" "dev status"; do
+            log="$ART/stage2-$(echo "$cmd" | awk '{print $3 ? $3 : $2}').log"
+            t0=$(date +%s); echo "== x86sim $cmd" | tee -a "$ART/stage2-sdk.log"
+            c=0; x86sim $cmd < /dev/null > "$log" 2>&1 || c=$?
+            echo "::notice title=Stage 2 x86sim ${cmd%% --xip*}::exit $c in $(( $(date +%s) - t0 ))s"
+            cat "$log" >> "$ART/stage2-sdk.log"
+            if [ "$c" != 0 ]; then
+              rc=$c
+              echo "::warning title=Stage 2 x86sim ${cmd%% --xip*}::exit $c. Tail:%0A$(tailnote "$log")"
+            fi
+          done
+          bundle="$HOME/.config/swiftpm/swift-sdks/darwin.artifactbundle"
+          if [ ! -e "$bundle" ]; then
+            rc=${rc/#0/1}
+            echo "::warning title=Stage 2 SDK bundle::missing $bundle. Status tail:%0A$(tailnote "$ART/stage2-status.log" 40)"
+            echo "::warning title=Stage 2 sdk log::$(tailnote "$ART/stage2-sdk.log" 40)"
+          fi
+          rm -rf /mnt/x86sim/Xcode.xip /mnt/x86sim/xcode
+          # x86Sim's xcodebuild, xcrun and friends: its dev bin dir, and the same wrappers written to a dir of ours
+          mkdir -p /mnt/x86sim/devbin
+          x86sim tool --wrappers /mnt/x86sim/devbin 2>&1 | tee -a "$ART/stage2-sdk.log" || true
+          echo "/mnt/x86sim/devbin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/share/x86sim-dev/bin" >> "$GITHUB_PATH"
+          echo "::notice title=Stage 2 tools::devbin: $(ls /mnt/x86sim/devbin 2>/dev/null | tr '\n' ' ' | cut -c1-300); dev bin: $(ls "$HOME/.local/share/x86sim-dev/bin" 2>/dev/null | tr '\n' ' ' | cut -c1-300)"
+          if [ "$rc" = 0 ]; then echo "::notice title=Stage 2 Xcode SDK::PASS in $(( $(date +%s) - s ))s"; echo "ready=true" >> "$GITHUB_OUTPUT"
+          else echo "::error title=Stage 2 Xcode SDK::FAIL: $(grep -iE 'error|fail' "$ART/stage2-sdk.log" | tail -4 | tr '\n' ' ' | cut -c1-600)"; exit 1; fi
+
       - name: "Stage 1: runtime, pre-translation, base device"
         id: prepare
         run: |
@@ -223,78 +295,10 @@ jobs:
           echo "::notice title=Stage 1c boot::PASS, $PHONE at its home screen in $(( $(date +%s) - s ))s, $how, screenshot saved"
 
       # ---- Stage 2: Xcode SDK -------------------------------------------------------------------------------
-      - name: "Stage 2: Xcode SDK"
-        id: sdk
-        if: steps.boot.outcome == 'success'
-        env:
-          XIP_URL: ${{ secrets.X86SIM_XCODE_XIP_URL }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -o pipefail
-          s=$(date +%s)
-          src=""
-          if [ -n "$XIP_URL" ]; then
-            curl -fL --retry 3 --silent --show-error -o /mnt/x86sim/Xcode.xip "$XIP_URL"
-            src=/mnt/x86sim/Xcode.xip
-          else
-            # the macOS job's encrypted Xcode: wait for it, then unpack it with this job's private key
-            id=""
-            for i in $(seq 1 120); do
-              id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[] | select(.name=="x86sim-xcode-enc") | .id' | head -1)
-              [ -n "$id" ] && break
-              st=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.name|startswith("Xcode SDK")) | .status + " " + (.conclusion // "")')
-              case "$st" in completed*) break ;; esac
-              sleep 30
-            done
-            if [ -z "$id" ]; then
-              echo "::error title=Stage 2 Xcode SDK::FAIL: no encrypted Xcode from the macOS job (its state: ${st:-unknown}) after $(( $(date +%s) - s ))s"
-              exit 1
-            fi
-            echo "::notice title=Stage 2 hand-off::encrypted Xcode ready after $(( $(date +%s) - s ))s of waiting"
-            enc=/mnt/x86sim/enc; mkdir -p "$enc" /mnt/x86sim/xcode
-            curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -o "$enc/parts.zip" \
-              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip"
-            unzip -q "$enc/parts.zip" -d "$enc" && rm -f "$enc/parts.zip"
-            read -r k iv < <(openssl pkeyutl -decrypt -inkey "$RUNNER_TEMP/key/priv.pem" -in "$enc/key.enc") || true
-            [ -n "$k" ] && [ -n "$iv" ] || { echo "::error title=Stage 2 Xcode SDK::FAIL: could not decrypt the hand-off key"; exit 1; }
-            cat "$enc"/xcode.tzst.enc.* | openssl enc -d -aes-256-cbc -K "$k" -iv "$iv" | zstd -d -q | tar -C /mnt/x86sim/xcode -xf -
-            unset k iv
-            rm -rf "$enc"
-            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" || true
-            src=/mnt/x86sim/xcode/Xcode.app
-            echo "::notice title=Stage 2 unpack::$(du -sh "$src" | cut -f1) Xcode.app unpacked, $(( $(date +%s) - s ))s into stage 2"
-          fi
-          tailnote() { tail -n "${2:-25}" "$1" 2>/dev/null | cut -c1-220 | sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g'; }
-          rc=0
-          for cmd in "dev setup swift" "dev setup sdk --xip $src" "dev setup swiftbuild" "dev setup" "dev status"; do
-            log="$ART/stage2-$(echo "$cmd" | awk '{print $3 ? $3 : $2}').log"
-            c=0; x86sim $cmd > "$log" 2>&1 || c=$?
-            cat "$log" >> "$ART/stage2-sdk.log"
-            if [ "$c" != 0 ]; then
-              rc=$c
-              echo "::warning title=Stage 2 x86sim ${cmd%% --xip*}::exit $c. Tail:%0A$(tailnote "$log")"
-            fi
-          done
-          bundle="$HOME/.config/swiftpm/swift-sdks/darwin.artifactbundle"
-          if [ ! -e "$bundle" ]; then
-            rc=${rc/#0/1}
-            echo "::warning title=Stage 2 SDK bundle::missing $bundle. Status tail:%0A$(tailnote "$ART/stage2-status.log" 40)"
-            echo "::warning title=Stage 2 sdk log::$(tailnote "$ART/stage2-sdk.log" 40)"
-          fi
-          rm -rf /mnt/x86sim/Xcode.xip /mnt/x86sim/xcode
-          # x86Sim's xcodebuild, xcrun and friends: its dev bin dir, and the same wrappers written to a dir of ours
-          mkdir -p /mnt/x86sim/devbin
-          x86sim tool --wrappers /mnt/x86sim/devbin 2>&1 | tee -a "$ART/stage2-sdk.log" || true
-          echo "/mnt/x86sim/devbin" >> "$GITHUB_PATH"
-          echo "$HOME/.local/share/x86sim-dev/bin" >> "$GITHUB_PATH"
-          echo "::notice title=Stage 2 tools::devbin: $(ls /mnt/x86sim/devbin 2>/dev/null | tr '\n' ' ' | cut -c1-300); dev bin: $(ls "$HOME/.local/share/x86sim-dev/bin" 2>/dev/null | tr '\n' ' ' | cut -c1-300)"
-          if [ "$rc" = 0 ]; then echo "::notice title=Stage 2 Xcode SDK::PASS in $(( $(date +%s) - s ))s"; echo "ready=true" >> "$GITHUB_OUTPUT"
-          else echo "::error title=Stage 2 Xcode SDK::FAIL: $(grep -iE 'error|fail' "$ART/stage2-sdk.log" | tail -4 | tr '\n' ' ' | cut -c1-600)"; exit 1; fi
-
       # ---- Stage 3: build -----------------------------------------------------------------------------------
       - name: "Stage 3: build Trio for testing"
         id: build
-        if: steps.sdk.outputs.ready == 'true'
+        if: steps.sdk.outputs.ready == 'true' && steps.boot.outcome == 'success'
         working-directory: trio
         run: |
           set -o pipefail
