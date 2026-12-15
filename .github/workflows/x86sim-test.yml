@@ -83,13 +83,9 @@ jobs:
           printf '%s %s' "$k" "$iv" | openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/pub/pub.pem" -out "$out/key.enc"
           command -v zstd >/dev/null || brew install zstd
           n=$(basename "$APP")
-          # every platform but iOS, watchOS and macOS (xtool needs the macOS SDK), and Xcode's own apps, stay behind
+          # Xcode's own apps and DriverKit stay behind; x86sim's SDK setup reads every other platform (macOS SDK, tvOS/visionOS sim agents)
           tar -C "$(dirname "$APP")" -s "|^$n|Xcode.app|" \
             --exclude "$n/Contents/Applications" \
-            --exclude "$n/Contents/Developer/Platforms/AppleTVOS.platform" \
-            --exclude "$n/Contents/Developer/Platforms/AppleTVSimulator.platform" \
-            --exclude "$n/Contents/Developer/Platforms/XROS.platform" \
-            --exclude "$n/Contents/Developer/Platforms/XRSimulator.platform" \
             --exclude "$n/Contents/Developer/Platforms/DriverKit.platform" \
             -cf - "$n" | zstd -T0 -6 -q | openssl enc -aes-256-cbc -K "$k" -iv "$iv" | split -b 1900m - "$out/xcode.tzst.enc."
           unset k iv
