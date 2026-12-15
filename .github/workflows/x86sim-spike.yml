@@ -37,7 +37,7 @@ env:
 jobs:
   xcode-sdk:
     name: Xcode SDK from a macOS runner
-    runs-on: macos-26
+    runs-on: xcode-27 # GitHub's macOS image with Xcode 27 (macos-26 only has Xcode 26)
     timeout-minutes: 120
     env:
       GH_TOKEN: ${{ github.token }}
@@ -80,6 +80,7 @@ jobs:
           out="$RUNNER_TEMP/enc"; mkdir -p "$out"
           k=$(openssl rand -hex 32); iv=$(openssl rand -hex 16)
           printf '%s %s' "$k" "$iv" | openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/pub/pub.pem" -out "$out/key.enc"
+          command -v zstd >/dev/null || brew install zstd
           n=$(basename "$APP")
           # every platform but iOS and watchOS, and Xcode's own apps, stay behind
           tar -C "$(dirname "$APP")" -s "|^$n|Xcode.app|" \
