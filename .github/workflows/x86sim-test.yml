@@ -170,12 +170,13 @@ jobs:
       - name: Build headers for x86Sim's dev toolchain
         run: |
           # x86Sim builds xtool from source during SDK setup (C headers), and its asset tools call pdfinfo/pdftocairo and heif-convert
+          # bubblewrap: x86Sim runs script phases in a bwrap namespace (PlistBuddy, what, binfmt); with no bwrap it skips the namespace silently
           sudo apt-get update -qq
           missing=""
           for p in liblzma-dev zlib1g-dev libbz2-dev libxml2-dev libssl-dev libcurl4-openssl-dev libsqlite3-dev \
                    libncurses-dev uuid-dev pkg-config libimobiledevice-dev libplist-dev libusbmuxd-dev \
                    libzip-dev libfuse3-dev libarchive-dev libgit2-dev poppler-utils libheif-examples librsvg2-bin imagemagick webp ninja-build rsync \
-                   libedit2 libncurses6 python3-venv zip unzip; do
+                   libedit2 libncurses6 python3-venv zip unzip bubblewrap; do
             sudo apt-get install -y -qq --no-install-recommends "$p" > /dev/null 2>&1 || missing="$missing $p"
           done
           [ -z "$missing" ] || echo "::warning title=Build headers::not installed:$missing"
