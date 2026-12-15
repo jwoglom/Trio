@@ -171,6 +171,13 @@ jobs:
           v=$("$X86SIM_CI_DIR/bin/x86sim" --version 2>&1 | head -1 || true)
           echo "::notice title=Stage 1a install::PASS, x86Sim $v in $(( $(date +%s) - s ))s"
 
+      - name: Build headers for x86Sim's dev toolchain
+        run: |
+          # x86Sim builds xtool (and its unxip) from source during SDK setup: it needs these C headers
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends liblzma-dev zlib1g-dev libbz2-dev libxml2-dev \
+            libssl-dev libcurl4-openssl-dev libsqlite3-dev libncurses-dev uuid-dev pkg-config > /dev/null
+
       # ---- Stage 2 runs before the runtime download, so an SDK problem shows in minutes ----
       - name: "Stage 2: Xcode SDK"
         id: sdk
