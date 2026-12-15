@@ -184,6 +184,45 @@ jobs:
           done
           [ -z "$missing" ] || echo "::warning title=Build headers::not installed:$missing"
 
+      - name: libimobiledevice 1.4 from source (Ubuntu 24.04 ships 1.3.0, too old for xtool)
+        run: |
+          # x86Sim's docs/BUILDING-APPS.md: build libplist, libimobiledevice-glue, libusbmuxd and libimobiledevice
+          # (2.6.0 / 1.3.0 / 2.1.0 / 1.4.0) into /usr/local, in that order. libtatsu first where 1.4.0 asks for it.
+          set -o pipefail
+          sudo apt-get install -y -qq --no-install-recommends autoconf automake libtool libtool-bin > /dev/null
+          # drop Ubuntu's older headers so nothing picks them over /usr/local's
+          sudo apt-get remove -y -qq libimobiledevice-dev libplist-dev libusbmuxd-dev libimobiledevice-glue-dev > /dev/null 2>&1 || true
+          export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig
+          mkdir -p /mnt/x86sim/src && cd /mnt/x86sim/src
+          build() {
+            n=$1; shift
+            for v in "$@"; do
+              d="$n-$v"; rm -rf "$d"
+              if curl -fsSL --retry 3 "https://github.com/libimobiledevice/$n/releases/download/$v/$d.tar.bz2" -o "$d.tar.bz2" \
+                 && tar xjf "$d.tar.bz2"; then
+                (cd "$d" && ./configure --prefix=/usr/local --without-cython > "$ART/libimd-$n.log" 2>&1) || { echo "::warning title=$n::configure $v failed: $(tail -n 3 "$ART/libimd-$n.log" | tr '\n' ' ')"; continue; }
+              elif git clone -q --depth 1 --branch "$v" "https://github.com/libimobiledevice/$n.git" "$d"; then
+                (cd "$d" && NOCONFIGURE=1 ./autogen.sh > "$ART/libimd-$n.log" 2>&1 && ./configure --prefix=/usr/local --without-cython >> "$ART/libimd-$n.log" 2>&1) || { echo "::warning title=$n::autogen/configure $v failed: $(tail -n 3 "$ART/libimd-$n.log" | tr '\n' ' ')"; continue; }
+              else
+                echo "::warning title=$n::$v not found"; continue
+              fi
+              if (cd "$d" && make -j"$(nproc)" >> "$ART/libimd-$n.log" 2>&1 && sudo make install >> "$ART/libimd-$n.log" 2>&1); then
+                sudo ldconfig
+                echo "::notice title=$n::$v installed into /usr/local"
+                return 0
+              fi
+              echo "::warning title=$n::build $v failed: $(tail -n 5 "$ART/libimd-$n.log" | tr '\n' ' ' | cut -c1-400)"
+            done
+            echo "::error title=$n::no version built"; return 1
+          }
+          build libplist 2.6.0 2.7.0
+          build libimobiledevice-glue 1.3.0 1.3.1 1.3.2
+          build libusbmuxd 2.1.0 2.1.1
+          build libtatsu 1.0.3 1.0.4 1.0.5 || echo "::warning title=libtatsu::not built; libimobiledevice may not need it"
+          build libimobiledevice 1.4.0
+          grep -q idevice_events_subscribe /usr/local/include/libimobiledevice/libimobiledevice.h \
+            && echo "::notice title=libimobiledevice::$(pkg-config --modversion libimobiledevice-1.0) has idevice_events_subscribe"
+
       # ---- Stage 2 runs before the runtime download, so an SDK problem shows in minutes ----
       - name: "Stage 2: Xcode SDK"
         id: sdk
