@@ -301,6 +301,8 @@ jobs:
         run: |
           set -o pipefail
           s=$(date +%s)
+          # Swift Build runs tools under bwrap: allow unprivileged user namespaces (x86Sim's prepare does the same later)
+          [ ! -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] || sudo -n sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
           if ! command -v xcodebuild >/dev/null; then
             echo "::error title=Stage 3 build::FAIL: no xcodebuild on PATH after stage 2 ($PATH)"; exit 1
           fi
