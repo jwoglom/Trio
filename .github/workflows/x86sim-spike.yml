@@ -52,6 +52,7 @@ jobs:
             echo "::error title=Stage 2 Xcode SDK::no Xcode 27 on this macOS runner. Installed: $(ls -d /Applications/Xcode*.app 2>/dev/null | xargs -n1 basename | tr '\n' ' ')"
             exit 1
           fi
+          app=$(cd -P "$app" && pwd) # Xcode_27.2.0.app is a link to the real bundle
           v=$(defaults read "$app/Contents/version" CFBundleShortVersionString)
           b=$(defaults read "$app/Contents/version" ProductBuildVersion)
           echo "app=$app" >> "$GITHUB_OUTPUT"
@@ -94,6 +95,8 @@ jobs:
             -cf - "$n" | zstd -T0 -6 -q | openssl enc -aes-256-cbc -K "$k" -iv "$iv" | split -b 1900m - "$out/xcode.tzst.enc."
           unset k iv
           ls -la "$out"
+          size=$(du -sk "$out" | cut -f1)
+          [ "$size" -gt 1000000 ] || { echo "::error title=Stage 2 macOS pack::only ${size} KB packed from $APP"; exit 1; }
           echo "::notice title=Stage 2 macOS pack::$(du -sh "$out" | cut -f1) encrypted in $(( $(date +%s) - s ))s"
 
       - name: Hand the encrypted parts to the Linux job
