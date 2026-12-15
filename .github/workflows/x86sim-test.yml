@@ -170,13 +170,12 @@ jobs:
       - name: Build headers for x86Sim's dev toolchain
         run: |
           # x86Sim builds xtool from source during SDK setup (C headers), and its asset tools call pdfinfo/pdftocairo and heif-convert
-          # bubblewrap: x86Sim runs script phases in a bwrap namespace (PlistBuddy, what, binfmt); with no bwrap it skips the namespace silently
           sudo apt-get update -qq
           missing=""
           for p in liblzma-dev zlib1g-dev libbz2-dev libxml2-dev libssl-dev libcurl4-openssl-dev libsqlite3-dev \
                    libncurses-dev uuid-dev pkg-config libimobiledevice-dev libplist-dev libusbmuxd-dev \
                    libzip-dev libfuse3-dev libarchive-dev libgit2-dev poppler-utils libheif-examples librsvg2-bin imagemagick webp ninja-build rsync \
-                   libedit2 libncurses6 python3-venv zip unzip bubblewrap; do
+                   libedit2 libncurses6 python3-venv zip unzip; do
             sudo apt-get install -y -qq --no-install-recommends "$p" > /dev/null 2>&1 || missing="$missing $p"
           done
           [ -z "$missing" ] || echo "::warning title=Build headers::not installed:$missing"
@@ -221,6 +220,27 @@ jobs:
             && echo "::notice title=libimobiledevice::$(pkg-config --modversion libimobiledevice-1.0) has idevice_events_subscribe"
 
       # ---- Stage 2 runs before the runtime download, so an SDK problem shows in minutes ----
+      - name: bubblewrap 0.11 from source (Ubuntu 24.04 ships 0.9.0, which has no --overlay-src)
+        run: |
+          # x86Sim runs Swift Build's script phases in a bwrap namespace (its PlistBuddy, what, BSD grep, Darling via
+          # binfmt_misc) built with --overlay-src/--tmp-overlay, new in bubblewrap 0.11. With no bwrap it skips the
+          # namespace without a word; with 0.9 it prints one line and skips it
+          sudo apt-get install -y -qq --no-install-recommends meson libcap-dev > /dev/null 2>&1 || true
+          v=0.11.0
+          cd "$RUNNER_TEMP"
+          if curl -fsSL "https://github.com/containers/bubblewrap/releases/download/v$v/bubblewrap-$v.tar.xz" | tar -xJ; then
+            cd "bubblewrap-$v"
+          else
+            git clone -q --depth 1 -b "v$v" https://github.com/containers/bubblewrap.git "bubblewrap-$v" && cd "bubblewrap-$v"
+          fi
+          meson setup _build --prefix=/usr/local -Dman=disabled -Dselinux=disabled -Dtests=false \
+            -Dbash_completion=disabled -Dzsh_completion=disabled > "$RUNNER_TEMP/bwrap-build.log" 2>&1 \
+            && meson compile -C _build >> "$RUNNER_TEMP/bwrap-build.log" 2>&1 \
+            && sudo meson install -C _build >> "$RUNNER_TEMP/bwrap-build.log" 2>&1 \
+            || { echo "::warning title=bubblewrap::build failed: $(tail -15 "$RUNNER_TEMP/bwrap-build.log" | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"; exit 0; }
+          hash -r
+          echo "::notice title=bubblewrap::$(command -v bwrap) $(bwrap --version 2>&1 | head -1)"
+
       - name: "Stage 2: Xcode SDK"
         id: sdk
         if: steps.install.outcome == 'success'
@@ -311,7 +331,7 @@ jobs:
           xcodebuild -version 2>&1 | tee "$ART/stage3-build.log" || true
           # x86Sim runs script phases in a bwrap namespace with /usr/libexec/PlistBuddy, BSD-style grep and macOS programs;
           # when its probe fails they run without it. Check the parts it needs, one by one
-          ns=$( { command -v bwrap || echo "no bwrap"
+          ns=$( { command -v bwrap || echo "no bwrap"; bwrap --version 2>&1 | head -1
                   echo "host binfmt_misc: $(ls /proc/sys/fs/binfmt_misc 2>&1 | tr '\n' ' ')"
                   bwrap --dev-bind / / --uid 0 --gid 0 --cap-add CAP_SYS_ADMIN -- true 2>&1 && echo "userns root: ok"
                   bwrap --dev-bind / / --overlay-src /usr/bin --tmp-overlay /usr/bin -- true 2>&1 && echo "overlay /usr/bin: ok"
