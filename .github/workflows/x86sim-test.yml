@@ -228,7 +228,8 @@ jobs:
         run: |
           set -o pipefail
           tailnote() { tail -n "${2:-25}" "$1" 2>/dev/null | cut -c1-220 | sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g' || true; }
-          trap 'c=$?; [ "$c" = 0 ] || echo "::error title=Stage 2 exited::exit $c near line $LINENO. Log tail:%0A$(tailnote "$ART/stage2-sdk.log" 30)"' EXIT
+          last=""; trap 'last="$BASH_COMMAND (line $LINENO)"' ERR
+          trap 'c=$?; [ "$c" = 0 ] || echo "::error title=Stage 2 exited::exit $c at: ${last:-unknown}. PATH tools: $(ls ~/.local/bin 2>/dev/null | tr "\n" " " | cut -c1-300). Current log tail:%0A$(tailnote "${log:-$ART/stage2-sdk.log}" 25)"' EXIT
           s=$(date +%s)
           src=""
           if [ -n "$XIP_URL" ]; then
@@ -264,10 +265,10 @@ jobs:
           fi
           rc=0
           for cmd in "dev setup swift" "dev setup sdk --xip $src" "dev setup swiftbuild" "dev status"; do
-            log="$ART/stage2-$(echo "$cmd" | awk '{print $3 ? $3 : $2}').log"
+            log="$ART/stage2-cmd-$(echo "$cmd" | awk '{print $3 ? $3 : $2}').log"
             t0=$(date +%s); echo "== x86sim $cmd" | tee -a "$ART/stage2-sdk.log"
             c=0; x86sim $cmd < /dev/null > "$log" 2>&1 || c=$?
-            echo "::notice title=Stage 2 x86sim ${cmd%% --xip*}::exit $c in $(( $(date +%s) - t0 ))s"
+            echo "::notice title=Stage 2 x86sim ${cmd%% --xip*}::exit $c in $(( $(/bin/date +%s) - t0 ))s"
             cat "$log" >> "$ART/stage2-sdk.log"
             if [ "$c" != 0 ]; then
               rc=$c
@@ -277,7 +278,7 @@ jobs:
           bundle="$HOME/.config/swiftpm/swift-sdks/darwin.artifactbundle"
           if [ ! -e "$bundle" ]; then
             rc=${rc/#0/1}
-            echo "::warning title=Stage 2 SDK bundle::missing $bundle. Status tail:%0A$(tailnote "$ART/stage2-status.log" 40)"
+            echo "::warning title=Stage 2 SDK bundle::missing $bundle. Status tail:%0A$(tailnote "$ART/stage2-cmd-status.log" 40)"
             echo "::warning title=Stage 2 sdk log::$(tailnote "$ART/stage2-sdk.log" 40)"
           fi
           rm -rf /mnt/x86sim/Xcode.xip /mnt/x86sim/xcode
