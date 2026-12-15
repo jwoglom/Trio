@@ -308,6 +308,10 @@ jobs:
             echo "::error title=Stage 3 build::FAIL: no xcodebuild on PATH after stage 2 ($PATH)"; exit 1
           fi
           xcodebuild -version 2>&1 | tee "$ART/stage3-build.log" || true
+          # Xcode links a target's package products even when its Link Binary phase leaves them out (G6SensorKit's
+          # G6SensorCore); x86Sim's Swift Build does not. Add them on this runner's copy only
+          lp=$(python3 -I "$GITHUB_WORKSPACE/trio/.github/x86sim/link-package-products.py" $(find . -name project.pbxproj -not -path './Pods/*') 2>&1 || true)
+          [ -z "$lp" ] || echo "::notice title=Stage 3 package products::$(echo "$lp" | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"
           rc=0
           xcodebuild -resolvePackageDependencies -workspace Trio.xcworkspace -scheme "Trio Tests" \
             -onlyUsePackageVersionsFromResolvedFile 2>&1 | tee -a "$ART/stage3-build.log" || rc=$?
@@ -319,34 +323,6 @@ jobs:
               COMPILER_INDEX_STORE_ENABLE=NO ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY="-" CODE_SIGN_STYLE=Manual \
               DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER="" \
               2>&1 | tee -a "$ART/stage3-build.log" || rc=$?
-          fi
-          if [ "$rc" != 0 ] && grep -q "Debug-watchsimulator/.*Objects-normal/x86_64/Binary" "$ART/stage3-build.log"; then
-            # what the watch link saw: the package product objects and their slices
-            dbg=$( { find "$DD/Build/Products" -name 'G6SensorCore*.o' 2>/dev/null | head -6 | xargs -r python3 -I "$GITHUB_WORKSPACE/trio/.github/x86sim/arinfo.py"
-                     ls "$DD/Build/Intermediates.noindex/G6SensorCore.build/Debug-watchsimulator/G6SensorCore-t.build/Objects-normal/x86_64" 2>/dev/null | head -8 | tr '\n' ' '; echo
-                     grep -o 'G6SensorCore[^ "\\]*\.o[^ "\\]*' "$(ls -t "$HOME"/.local/state/sweetpad/results/*build.log 2>/dev/null | head -1)" 2>/dev/null | sort | uniq -c | head -10; } 2>&1 | cut -c1-200 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g' || true)
-            echo "::warning title=Stage 3 watch x86_64 link::$dbg"
-            # test-only workaround on this runner: keep watch simulator builds arm64 in every project's own settings, then build again
-            n=0
-            for f in $(find . -name project.pbxproj -not -path './Pods/*'); do
-              python3 -I -c 'import sys,re; p=sys.argv[1]; s=open(p).read(); t=re.sub(r"(\n(\s*)buildSettings = \{\n)", lambda m: m.group(1)+m.group(2)+"\t\"EXCLUDED_ARCHS[sdk=watchsimulator*]\" = x86_64;\n", s); open(p,"w").write(t)' "$f"; n=$((n+1))
-            done
-            echo "::warning title=Stage 3 retry::watch link failed for x86_64; excluded x86_64 for watchsimulator in $n project files and built again"
-            rc=0
-            xcodebuild build-for-testing -workspace Trio.xcworkspace -scheme "Trio Tests" \
-              -destination "generic/platform=iOS Simulator" -derivedDataPath "$DD" \
-              -onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution \
-              -skipPackagePluginValidation -skipMacroValidation \
-              COMPILER_INDEX_STORE_ENABLE=NO ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY="-" CODE_SIGN_STYLE=Manual \
-              DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER="" \
-              2>&1 | tee "$ART/stage3-build-retry.log" || rc=$?
-            cat "$ART/stage3-build-retry.log" >> "$ART/stage3-build.log"
-            if [ "$rc" != 0 ]; then
-              sw=$(ls -t "$HOME"/.local/state/sweetpad/results/*build.log 2>/dev/null | head -1 || true)
-              ldl=$( { grep -o '"commandLineDisplayString":"[^"]*ld64[^"]*G6SensorKit.framework/G6SensorKit[^"]*' "$sw" 2>/dev/null | head -1 | tr ' ' '\n' | grep -E 'G6SensorCore|filelist|-r$|-arch|all_load' | head -12
-                       grep -E 'error:.*' "$ART/stage3-build-retry.log" | sort -u | head -12; } 2>&1 | cut -c1-220 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g' || true)
-              echo "::warning title=Stage 3 retry errors::$ldl"
-            fi
           fi
           t=$(( $(date +%s) - s ))
           miss=$(grep -oE "/usr/bin/env: .[^:]*.: No such file|command not found: [^ ]+|[a-zA-Z0-9_-]+: command not found" "$ART/stage3-build.log" | sort -u | head -10 | tr '\n' ' ' || true)
@@ -361,7 +337,7 @@ jobs:
           else
             echo "::warning title=Stage 3 Swift Build log::not found ($swlog); state dir: $(find "$HOME/.local/state" -maxdepth 3 2>/dev/null | head -20 | tr '\n' ' ')"
           fi
-          errlog="$ART/stage3-build.log"; [ ! -f "$ART/stage3-build-retry.log" ] || errlog="$ART/stage3-build-retry.log"
+          errlog="$ART/stage3-build.log"
           { grep -nE ": error:|^error:|^ *error: |Undefined symbol|PhaseScriptExecution failed|[Ff]ailed|unable to|not found" "$errlog" | grep -v "var error" | head -40
             grep -A12 "The following build commands failed" "$errlog" | head -14; } > "$ART/stage3-first-errors.txt" || true
           if [ "$rc" = 0 ]; then echo "::notice title=Stage 3 build::PASS in ${t}s"
