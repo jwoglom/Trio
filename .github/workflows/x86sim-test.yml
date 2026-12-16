@@ -1,0 +1,572 @@
+# Trial: build and test Trio on a GitHub-hosted x86-64 Linux runner with x86Sim
+# (https://github.com/x86sim/x86sim). Experimental, for this fork's x86sim branch only.
+#
+# Stages, each reported as an annotation and in the job summary:
+#   1. Simulator: install x86Sim, fetch iOS 27.2 from Apple's public catalogue, boot one iPhone, screenshot it.
+#   2. Xcode SDK: x86Sim builds iOS apps against the SDK from an Xcode. The job "xcode-sdk" takes it from the Xcode
+#      already installed on a GitHub-hosted macOS runner (no Apple ID sign-in) and hands it to the Linux job
+#      encrypted to a key that only the Linux job holds, so the run's artifacts never carry Apple's files in the
+#      clear. An X86SIM_XCODE_XIP_URL secret, if set, is used instead.
+#   3. Build: Trio.xcworkspace, scheme "Trio Tests", build-for-testing, through x86Sim's xcodebuild stand-in.
+#   4. Run: install Trio on the iPhone, launch it, screenshot it.
+#   5. Tests: the TrioTests target, with a JUnit file and an .xcresult bundle.
+name: x86sim test
+
+on:
+  push:
+    branches: [browser-build-monitor-x86sim] # compile and test the browser build monitor prototype
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write # read and delete this run's own artifacts (the encrypted Xcode parts)
+
+concurrency:
+  group: x86sim-test-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # x86Sim's own scripts and action, pinned to the commit read for this test (2026-12-14)
+  X86SIM_REF: 9070fb2b0a0d09bf1733c6d5e441f365a127bbfd
+  X86SIM_CI_RUNTIME: 24B8117 # iOS 27.2
+  X86SIM_CI_MODEL: iPhone 17 Pro
+  X86SIM_CI_FIDELITY: fast
+  PHONE: ci-1
+  CI: "true" # Trio's SwiftFormat and Crashlytics phases skip themselves on CI
+
+jobs:
+  xcode-sdk:
+    name: Xcode SDK from a macOS runner
+    runs-on: xcode-27 # GitHub's macOS image with Xcode 27 (macos-26 only has Xcode 26)
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Pick the newest installed Xcode 27
+        id: pick
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          app=$(ls -d /Applications/Xcode_27.2*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$app" ] || app=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1)
+          if [ -z "$app" ]; then
+            echo "::error title=Stage 2 Xcode SDK::no Xcode 27 on this macOS runner. Installed: $(ls -d /Applications/Xcode*.app 2>/dev/null | xargs -n1 basename | tr '\n' ' ')"
+            exit 1
+          fi
+          app=$(cd -P "$app" && pwd) # Xcode_27.2.0.app is a link to the real bundle
+          v=$(defaults read "$app/Contents/version" CFBundleShortVersionString)
+          b=$(defaults read "$app/Contents/version" ProductBuildVersion)
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+          echo "::notice title=Stage 2 macOS Xcode::using $(basename "$app"), Xcode $v ($b), on $(sw_vers -productVersion); free $(df -h "$RUNNER_TEMP" | awk 'NR==2{print $4}')"
+          du -sh "$app" || true
+
+      - name: Wait for the Linux job's public key
+        run: |
+          for i in $(seq 1 60); do
+            id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[] | select(.name=="x86sim-pubkey") | .id' | head -1)
+            [ -n "$id" ] && break
+            sleep 30
+          done
+          [ -n "$id" ] || { echo "::error title=Stage 2 Xcode SDK::the Linux job's public key never appeared"; exit 1; }
+          curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -o "$RUNNER_TEMP/pub.zip" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip"
+          unzip -o -q "$RUNNER_TEMP/pub.zip" -d "$RUNNER_TEMP/pub"
+          test -s "$RUNNER_TEMP/pub/pub.pem"
+
+      - name: Pack the Xcode, encrypted to the Linux job's key
+        env:
+          APP: ${{ steps.pick.outputs.app }}
+        run: |
+          set -o pipefail
+          s=$(date +%s)
+          out="$RUNNER_TEMP/enc"; mkdir -p "$out"
+          k=$(openssl rand -hex 32); iv=$(openssl rand -hex 16)
+          printf '%s %s' "$k" "$iv" | openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/pub/pub.pem" -out "$out/key.enc"
+          command -v zstd >/dev/null || brew install zstd
+          n=$(basename "$APP")
+          # Xcode's own apps and DriverKit stay behind; x86sim's SDK setup reads every other platform (macOS SDK, tvOS/visionOS sim agents)
+          tar -C "$(dirname "$APP")" -s "|^$n|Xcode.app|" \
+            --exclude "$n/Contents/Applications" \
+            --exclude "$n/Contents/Developer/Platforms/DriverKit.platform" \
+            -cf - "$n" | zstd -T0 -6 -q | openssl enc -aes-256-cbc -K "$k" -iv "$iv" | split -b 1900m - "$out/xcode.tzst.enc."
+          unset k iv
+          ls -la "$out"
+          size=$(du -sk "$out" | cut -f1)
+          [ "$size" -gt 1000000 ] || { echo "::error title=Stage 2 macOS pack::only ${size} KB packed from $APP"; exit 1; }
+          echo "::notice title=Stage 2 macOS pack::$(du -sh "$out" | cut -f1) encrypted in $(( $(date +%s) - s ))s"
+
+      - name: Hand the encrypted parts to the Linux job
+        uses: actions/upload-artifact@v4
+        with:
+          name: x86sim-xcode-enc
+          path: ${{ runner.temp }}/enc
+          retention-days: 1
+          compression-level: 0
+
+  linux:
+    name: Linux with x86Sim
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - name: Room and data directories
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo mkdir -p /mnt/x86sim && sudo chown "$(id -u):$(id -g)" /mnt/x86sim
+          mkdir -p /mnt/x86sim/artifacts
+          {
+            echo "X86SIM_DATA=/mnt/x86sim/data"
+            echo "X86SIM_CACHE=/mnt/x86sim/cache"
+            echo "X86SIM_SCRATCH=/mnt/x86sim/scratch"
+            echo "X86SIM_CI_DIR=$RUNNER_TEMP/x86sim-ci"
+            echo "ART=/mnt/x86sim/artifacts"
+            echo "DD=/mnt/x86sim/dd"
+          } >> "$GITHUB_ENV"
+          {
+            echo "## Runner"
+            echo '```'
+            uname -a; nproc; free -h; df -h / /mnt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=Runner::$(nproc) CPUs, $(free -g | awk '/Mem:/{print $2}') GB RAM, kernel $(uname -r), /mnt free $(df -h /mnt | awk 'NR==2{print $4}'), / free $(df -h / | awk 'NR==2{print $4}')"
+
+      - name: Key pair for the Xcode hand-off
+        run: |
+          mkdir -p "$RUNNER_TEMP/key" "$RUNNER_TEMP/pub" && chmod 700 "$RUNNER_TEMP/key"
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -out "$RUNNER_TEMP/key/priv.pem" 2>/dev/null
+          openssl pkey -in "$RUNNER_TEMP/key/priv.pem" -pubout -out "$RUNNER_TEMP/pub/pub.pem"
+
+      - name: Publish the public key
+        uses: actions/upload-artifact@v4
+        with:
+          name: x86sim-pubkey
+          path: ${{ runner.temp }}/pub/pub.pem
+          retention-days: 1
+
+      - name: Check out Trio with submodules
+        uses: actions/checkout@v4
+        with:
+          path: trio
+          submodules: recursive
+
+      - name: Check out x86Sim's CI scripts
+        uses: actions/checkout@v4
+        with:
+          repository: x86sim/x86sim
+          ref: ${{ env.X86SIM_REF }}
+          path: x86sim-src
+          lfs: false
+          submodules: false
+
+      # ---- Stage 1: simulator -------------------------------------------------------------------------------
+      - name: "Stage 1: install x86Sim"
+        id: install
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          s=$(date +%s)
+          x86sim-src/ci/x86sim-ci.sh install latest
+          v=$("$X86SIM_CI_DIR/bin/x86sim" --version 2>&1 | head -1 || true)
+          echo "::notice title=Stage 1a install::PASS, x86Sim $v in $(( $(date +%s) - s ))s"
+
+      - name: Build headers for x86Sim's dev toolchain
+        run: |
+          # x86Sim builds xtool from source during SDK setup (C headers), and its asset tools call pdfinfo/pdftocairo and heif-convert
+          sudo apt-get update -qq
+          missing=""
+          for p in liblzma-dev zlib1g-dev libbz2-dev libxml2-dev libssl-dev libcurl4-openssl-dev libsqlite3-dev \
+                   libncurses-dev uuid-dev pkg-config libimobiledevice-dev libplist-dev libusbmuxd-dev \
+                   libzip-dev libfuse3-dev libarchive-dev libgit2-dev poppler-utils libheif-examples librsvg2-bin imagemagick webp ninja-build rsync \
+                   libedit2 libncurses6 python3-venv zip unzip; do
+            sudo apt-get install -y -qq --no-install-recommends "$p" > /dev/null 2>&1 || missing="$missing $p"
+          done
+          [ -z "$missing" ] || echo "::warning title=Build headers::not installed:$missing"
+
+      - name: libimobiledevice 1.4 from source (Ubuntu 24.04 ships 1.3.0, too old for xtool)
+        run: |
+          # x86Sim's docs/BUILDING-APPS.md: build libplist, libimobiledevice-glue, libusbmuxd and libimobiledevice
+          # (2.6.0 / 1.3.0 / 2.1.0 / 1.4.0) into /usr/local, in that order. libtatsu first where 1.4.0 asks for it.
+          set -o pipefail
+          sudo apt-get install -y -qq --no-install-recommends autoconf automake libtool libtool-bin > /dev/null
+          # drop Ubuntu's older headers so nothing picks them over /usr/local's
+          sudo apt-get remove -y -qq libimobiledevice-dev libplist-dev libusbmuxd-dev libimobiledevice-glue-dev > /dev/null 2>&1 || true
+          export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig
+          mkdir -p /mnt/x86sim/src && cd /mnt/x86sim/src
+          build() {
+            n=$1; shift
+            for v in "$@"; do
+              d="$n-$v"; rm -rf "$d"
+              if curl -fsSL --retry 3 "https://github.com/libimobiledevice/$n/releases/download/$v/$d.tar.bz2" -o "$d.tar.bz2" \
+                 && tar xjf "$d.tar.bz2"; then
+                (cd "$d" && ./configure --prefix=/usr/local --without-cython > "$ART/libimd-$n.log" 2>&1) || { echo "::warning title=$n::configure $v failed: $(tail -n 3 "$ART/libimd-$n.log" | tr '\n' ' ')"; continue; }
+              elif git clone -q --depth 1 --branch "$v" "https://github.com/libimobiledevice/$n.git" "$d"; then
+                (cd "$d" && NOCONFIGURE=1 ./autogen.sh > "$ART/libimd-$n.log" 2>&1 && ./configure --prefix=/usr/local --without-cython >> "$ART/libimd-$n.log" 2>&1) || { echo "::warning title=$n::autogen/configure $v failed: $(tail -n 3 "$ART/libimd-$n.log" | tr '\n' ' ')"; continue; }
+              else
+                echo "::warning title=$n::$v not found"; continue
+              fi
+              if (cd "$d" && make -j"$(nproc)" >> "$ART/libimd-$n.log" 2>&1 && sudo make install >> "$ART/libimd-$n.log" 2>&1); then
+                sudo ldconfig
+                echo "::notice title=$n::$v installed into /usr/local"
+                return 0
+              fi
+              echo "::warning title=$n::build $v failed: $(tail -n 5 "$ART/libimd-$n.log" | tr '\n' ' ' | cut -c1-400)"
+            done
+            echo "::error title=$n::no version built"; return 1
+          }
+          build libplist 2.6.0 2.7.0
+          build libimobiledevice-glue 1.3.0 1.3.1 1.3.2
+          build libusbmuxd 2.1.0 2.1.1
+          build libtatsu 1.0.3 1.0.4 1.0.5 || echo "::warning title=libtatsu::not built; libimobiledevice may not need it"
+          build libimobiledevice 1.4.0
+          grep -q idevice_events_subscribe /usr/local/include/libimobiledevice/libimobiledevice.h \
+            && echo "::notice title=libimobiledevice::$(pkg-config --modversion libimobiledevice-1.0) has idevice_events_subscribe"
+
+      # ---- Stage 2 runs before the runtime download, so an SDK problem shows in minutes ----
+      - name: bubblewrap 0.11 from source (Ubuntu 24.04 ships 0.9.0, which has no --overlay-src)
+        run: |
+          # x86Sim runs Swift Build's script phases in a bwrap namespace (its PlistBuddy, what, BSD grep, Darling via
+          # binfmt_misc) built with --overlay-src/--tmp-overlay, new in bubblewrap 0.11. With no bwrap it skips the
+          # namespace without a word; with 0.9 it prints one line and skips it
+          sudo apt-get install -y -qq --no-install-recommends meson libcap-dev > /dev/null 2>&1 || true
+          v=0.11.0
+          cd "$RUNNER_TEMP"
+          if curl -fsSL "https://github.com/containers/bubblewrap/releases/download/v$v/bubblewrap-$v.tar.xz" | tar -xJ; then
+            cd "bubblewrap-$v"
+          else
+            git clone -q --depth 1 -b "v$v" https://github.com/containers/bubblewrap.git "bubblewrap-$v" && cd "bubblewrap-$v"
+          fi
+          meson setup _build --prefix=/usr/local -Dman=disabled -Dselinux=disabled -Dtests=false \
+            -Dbash_completion=disabled -Dzsh_completion=disabled > "$RUNNER_TEMP/bwrap-build.log" 2>&1 \
+            && meson compile -C _build >> "$RUNNER_TEMP/bwrap-build.log" 2>&1 \
+            && sudo meson install -C _build >> "$RUNNER_TEMP/bwrap-build.log" 2>&1 \
+            || { echo "::warning title=bubblewrap::build failed: $(tail -15 "$RUNNER_TEMP/bwrap-build.log" | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"; exit 0; }
+          hash -r
+          echo "::notice title=bubblewrap::$(command -v bwrap) $(bwrap --version 2>&1 | head -1)"
+
+      - name: "Stage 2: Xcode SDK"
+        id: sdk
+        if: steps.install.outcome == 'success'
+        env:
+          XIP_URL: ${{ secrets.X86SIM_XCODE_XIP_URL }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          tailnote() { tail -n "${2:-25}" "$1" 2>/dev/null | cut -c1-220 | sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g' || true; }
+          last=""; trap 'last="$BASH_COMMAND (line $LINENO)"' ERR
+          trap 'c=$?; [ "$c" = 0 ] || echo "::error title=Stage 2 exited::exit $c at: ${last:-unknown}. PATH tools: $(ls ~/.local/bin 2>/dev/null | tr "\n" " " | cut -c1-300). Current log tail:%0A$(tailnote "${log:-$ART/stage2-sdk.log}" 25)"' EXIT
+          s=$(date +%s)
+          src=""
+          if [ -n "$XIP_URL" ]; then
+            curl -fL --retry 3 --silent --show-error -o /mnt/x86sim/Xcode.xip "$XIP_URL"
+            src=/mnt/x86sim/Xcode.xip
+          else
+            # the macOS job's encrypted Xcode: wait for it, then unpack it with this job's private key
+            id=""
+            for i in $(seq 1 120); do
+              id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[] | select(.name=="x86sim-xcode-enc") | .id' | head -1)
+              [ -n "$id" ] && break
+              st=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.name|startswith("Xcode SDK")) | .status + " " + (.conclusion // "")')
+              case "$st" in completed*) break ;; esac
+              sleep 30
+            done
+            if [ -z "$id" ]; then
+              echo "::error title=Stage 2 Xcode SDK::FAIL: no encrypted Xcode from the macOS job (its state: ${st:-unknown}) after $(( $(date +%s) - s ))s"
+              exit 1
+            fi
+            echo "::notice title=Stage 2 hand-off::encrypted Xcode ready after $(( $(date +%s) - s ))s of waiting"
+            enc=/mnt/x86sim/enc; mkdir -p "$enc" /mnt/x86sim/xcode
+            curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -o "$enc/parts.zip" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip"
+            unzip -q "$enc/parts.zip" -d "$enc" && rm -f "$enc/parts.zip"
+            read -r k iv < <(openssl pkeyutl -decrypt -inkey "$RUNNER_TEMP/key/priv.pem" -in "$enc/key.enc") || true
+            [ -n "$k" ] && [ -n "$iv" ] || { echo "::error title=Stage 2 Xcode SDK::FAIL: could not decrypt the hand-off key"; exit 1; }
+            cat "$enc"/xcode.tzst.enc.* | openssl enc -d -aes-256-cbc -K "$k" -iv "$iv" | zstd -d -q | tar -C /mnt/x86sim/xcode -xf -
+            unset k iv
+            rm -rf "$enc"
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" || true
+            src=/mnt/x86sim/xcode/Xcode.app
+            echo "::notice title=Stage 2 unpack::$(du -sh "$src" | cut -f1) Xcode.app unpacked, $(( $(date +%s) - s ))s into stage 2"
+          fi
+          rc=0
+          for cmd in "dev setup swift" "dev setup sdk --xip $src" "dev setup swiftbuild" "dev status"; do
+            log="$ART/stage2-cmd-$(echo "$cmd" | awk '{print $3 ? $3 : $2}').log"
+            t0=$(date +%s); echo "== x86sim $cmd" | tee -a "$ART/stage2-sdk.log"
+            c=0; x86sim $cmd < /dev/null > "$log" 2>&1 || c=$?
+            echo "::notice title=Stage 2 x86sim ${cmd%% --xip*}::exit $c in $(( $(/bin/date +%s) - t0 ))s"
+            cat "$log" >> "$ART/stage2-sdk.log"
+            if [ "$c" != 0 ]; then
+              rc=$c
+              echo "::warning title=Stage 2 x86sim ${cmd%% --xip*}::exit $c. Tail:%0A$(tailnote "$log")"
+            fi
+          done
+          bundle="$HOME/.config/swiftpm/swift-sdks/darwin.artifactbundle"
+          if [ ! -e "$bundle" ]; then
+            rc=${rc/#0/1}
+            echo "::warning title=Stage 2 SDK bundle::missing $bundle. Status tail:%0A$(tailnote "$ART/stage2-cmd-status.log" 40)"
+            echo "::warning title=Stage 2 sdk log::$(tailnote "$ART/stage2-sdk.log" 40)"
+          fi
+          rm -rf /mnt/x86sim/Xcode.xip /mnt/x86sim/xcode
+          # x86Sim's xcodebuild, xcrun and friends: its dev bin dir, and the same wrappers written to a dir of ours
+          mkdir -p /mnt/x86sim/devbin
+          x86sim tool --wrappers /mnt/x86sim/devbin 2>&1 | tee -a "$ART/stage2-sdk.log" || true
+          echo "/mnt/x86sim/devbin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/share/x86sim-dev/bin" >> "$GITHUB_PATH"
+          echo "::notice title=Stage 2 tools::devbin: $(ls /mnt/x86sim/devbin 2>/dev/null | tr '\n' ' ' | cut -c1-300); dev bin: $(ls "$HOME/.local/share/x86sim-dev/bin" 2>/dev/null | tr '\n' ' ' | cut -c1-300)"
+          if [ "$rc" = 0 ]; then echo "::notice title=Stage 2 Xcode SDK::PASS in $(( $(date +%s) - s ))s"; echo "ready=true" >> "$GITHUB_OUTPUT"
+          else echo "::error title=Stage 2 Xcode SDK::FAIL: $(grep -iE 'error|fail' "$ART/stage2-sdk.log" | tail -4 | tr '\n' ' ' | cut -c1-600)"; exit 1; fi
+
+      # ---- Stage 3 builds right after the SDK (generic destination), so a build problem shows before the runtime download ----
+      # ---- Stage 3: build -----------------------------------------------------------------------------------
+      - name: "Stage 3: build Trio for testing"
+        id: build
+        if: steps.sdk.outputs.ready == 'true'
+        working-directory: trio
+        run: |
+          set -o pipefail
+          s=$(date +%s)
+          trap 'c=$?; [ "$c" = 0 ] || echo "::error title=Stage 3 exited::exit $c at: $BASH_COMMAND. Build log tail:%0A$(tail -n 25 "$ART/stage3-build.log" 2>/dev/null | cut -c1-200 | sed ":a;N;\$!ba;s/%/%25/g;s/\n/%0A/g")"' EXIT
+          # Swift Build runs tools under bwrap: allow unprivileged user namespaces (x86Sim's prepare does the same later)
+          [ ! -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] || sudo -n sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
+          if ! command -v xcodebuild >/dev/null; then
+            echo "::error title=Stage 3 build::FAIL: no xcodebuild on PATH after stage 2 ($PATH)"; exit 1
+          fi
+          xcodebuild -version 2>&1 | tee "$ART/stage3-build.log" || true
+          # x86Sim runs script phases in a bwrap namespace with /usr/libexec/PlistBuddy, BSD-style grep and macOS programs;
+          # when its probe fails they run without it. Check the parts it needs, one by one
+          ns=$( { command -v bwrap || echo "no bwrap"; bwrap --version 2>&1 | head -1
+                  echo "host binfmt_misc: $(ls /proc/sys/fs/binfmt_misc 2>&1 | tr '\n' ' ')"
+                  bwrap --dev-bind / / --uid 0 --gid 0 --cap-add CAP_SYS_ADMIN -- true 2>&1 && echo "userns root: ok"
+                  bwrap --dev-bind / / --overlay-src /usr/bin --tmp-overlay /usr/bin -- true 2>&1 && echo "overlay /usr/bin: ok"
+                  bwrap --dev-bind / / --overlay-src /usr/libexec --tmp-overlay /usr/libexec -- true 2>&1 && echo "overlay /usr/libexec: ok"
+                  bwrap --dev-bind / / --uid 0 --gid 0 --cap-add CAP_SYS_ADMIN -- sh -c 'mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc && echo "binfmt_misc in userns: ok"' 2>&1
+                } 2>&1 | head -20 | cut -c1-200 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g' || true)
+          echo "::notice title=Stage 3 namespace checks::$ns"
+          # Xcode links a target's package products even when its Link Binary phase leaves them out (G6SensorKit's
+          # G6SensorCore); x86Sim's Swift Build does not. Add them on this runner's copy only
+          lp=$(python3 -I "$GITHUB_WORKSPACE/trio/.github/x86sim/link-package-products.py" $(find . -name project.pbxproj -not -path './Pods/*') 2>&1 || true)
+          [ -z "$lp" ] || echo "::notice title=Stage 3 package products::$(echo "$lp" | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"
+          # TandemKit's Stamp Git Commit phase failed at its PlistBuddy Add on this runner: report the cause instead of stopping
+          st=$(python3 -I "$GITHUB_WORKSPACE/trio/.github/x86sim/soften-stamp.py" TandemKit/TandemKit.xcodeproj/project.pbxproj 2>&1 || true)
+          [ -z "$st" ] || echo "::notice title=Stage 3 script phases::$st"
+          rc=0
+          xcodebuild -resolvePackageDependencies -workspace Trio.xcworkspace -scheme "Trio Tests" \
+            -onlyUsePackageVersionsFromResolvedFile 2>&1 | tee -a "$ART/stage3-build.log" || rc=$?
+          if [ "$rc" = 0 ]; then
+            xcodebuild build-for-testing -workspace Trio.xcworkspace -scheme "Trio Tests" \
+              -destination "generic/platform=iOS Simulator" -derivedDataPath "$DD" \
+              -onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution \
+              -skipPackagePluginValidation -skipMacroValidation \
+              COMPILER_INDEX_STORE_ENABLE=NO ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY="-" CODE_SIGN_STYLE=Manual \
+              DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER="" \
+              2>&1 | tee -a "$ART/stage3-build.log" || rc=$?
+          fi
+          t=$(( $(date +%s) - s ))
+          sp=$( { grep -h "x86sim-stamp" "$ART/stage3-build.log" $(ls -t "$HOME"/.local/state/sweetpad/results/*build.log 2>/dev/null | head -1) 2>/dev/null | grep -o 'x86sim-stamp[^"\\]*' | sort -u | head -4
+                  grep -A20 "^PhaseScriptExecution" "$ART/stage3-build.log" | grep -vE "^\s*(cd|export|builtin) " | head -30; } 2>&1 | cut -c1-220 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g' || true)
+          [ -z "$sp" ] || echo "::warning title=Stage 3 script phase output::$sp"
+          xn=$(grep -h "^x86sim: " "$ART/stage3-build.log" | sort -u | head -6 | cut -c1-300 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g' || true)
+          [ -z "$xn" ] || echo "::warning title=Stage 3 x86sim notes::$xn"
+          miss=$(grep -oE "/usr/bin/env: .[^:]*.: No such file|command not found: [^ ]+|[a-zA-Z0-9_-]+: command not found" "$ART/stage3-build.log" | sort -u | head -10 | tr '\n' ' ' || true)
+          [ -z "$miss" ] || echo "::warning title=Stage 3 missing host tools::$miss"
+          # x86Sim's xcodebuild runs Swift Build (sweetpad); its own log has the real errors
+          swlog=$(grep -o '/[^ ]*sweetpad/results/[^ ]*\.log' "$ART/stage3-build.log" | tail -1 || true)
+          [ -n "$swlog" ] || swlog=$(ls -t "$HOME"/.local/state/sweetpad/results/*build.log 2>/dev/null | head -1 || true)
+          if [ -n "$swlog" ] && [ -f "$swlog" ]; then
+            cp "$swlog" "$ART/stage3-swbuild.log"
+            echo "::warning title=Stage 3 Swift Build log tail::$(sed 's/\x1b\[[0-9;]*m//g' "$swlog" | grep -v '^\s*$' | tail -n 40 | cut -c1-220 | sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g')"
+            echo "::warning title=Stage 3 Swift Build errors::$(sed 's/\x1b\[[0-9;]*m//g' "$swlog" | grep -iE 'error|fatal|cannot|unable' | grep -v 'var error' | head -n 30 | cut -c1-220 | sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g')"
+          else
+            echo "::warning title=Stage 3 Swift Build log::not found ($swlog); state dir: $(find "$HOME/.local/state" -maxdepth 3 2>/dev/null | head -20 | tr '\n' ' ')"
+          fi
+          errlog="$ART/stage3-build.log"
+          { grep -nE ": error:|^error:|^ *error: |Undefined symbol|PhaseScriptExecution failed|[Ff]ailed|unable to|not found" "$errlog" | grep -v "var error" | head -40
+            grep -A12 "The following build commands failed" "$errlog" | head -14; } > "$ART/stage3-first-errors.txt" || true
+          if [ "$rc" = 0 ]; then echo "::notice title=Stage 3 build::PASS in ${t}s"
+          else echo "::error title=Stage 3 build::FAIL (exit $rc) after ${t}s. First errors:%0A$(grep -v "BUILD FAILED" "$ART/stage3-first-errors.txt" | awk '!seen[substr($0, index($0,":")+1)]++' | head -22 | cut -c1-200 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"; exit 1; fi
+
+
+      # ---- Stage 1 continued: runtime and boot, needed for stages 4 and 5 ----
+      - name: "Stage 1: runtime, pre-translation, base device"
+        id: prepare
+        run: |
+          s=$(date +%s)
+          rc=0; x86sim-src/ci/x86sim-ci.sh prepare 2>&1 | tee "$ART/stage1-prepare.log" || rc=$?
+          t=$(( $(date +%s) - s ))
+          df -h /mnt | tee -a "$ART/stage1-prepare.log"
+          if [ "$rc" = 0 ]; then echo "::notice title=Stage 1b prepare::PASS in ${t}s (runtime fetch, pre-translate, first boot)"
+          else echo "::error title=Stage 1b prepare::FAIL (exit $rc) after ${t}s: $(grep -iE 'error|fail|die' "$ART/stage1-prepare.log" | tail -3 | tr '\n' ' ' | cut -c1-400)"; exit 1; fi
+
+      - name: "Stage 1: boot an iPhone and screenshot it"
+        id: boot
+        run: |
+          set -o pipefail
+          # annotation text: the last lines of a file, newlines kept
+          tailnote() { tail -n "${2:-25}" "$1" 2>/dev/null | cut -c1-200 | sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g'; }
+          # x86Sim boots only while load is under 2x the CPU count; pre-translation leaves it high for a while
+          for i in $(seq 1 30); do
+            awk -v n="$(nproc)" '{exit !($1 < 2*n - 0.5)}' /proc/loadavg && break
+            sleep 10
+          done
+          echo "load before boot: $(cut -d' ' -f1-3 /proc/loadavg)"
+          s=$(date +%s)
+          if x86sim-src/ci/x86sim-ci.sh boot 1 2>&1 | tee "$ART/stage1-boot.log"; then
+            how="restored from the saved base state"
+          else
+            x86sim pool status --pool ci --json > "$ART/stage1-pool-status.json" 2>&1 || true
+            free -m > "$ART/stage1-free.txt" 2>&1 || true
+            echo "::warning title=Stage 1c pool boot::FAILED after $(( $(date +%s) - s ))s. Log tail:%0A$(tailnote "$ART/stage1-boot.log")"
+            echo "::warning title=Stage 1c pool status::$(tailnote "$ART/stage1-pool-status.json" 30)%0A$(tailnote "$ART/stage1-free.txt" 3)"
+            for f in "$X86SIM_SCRATCH"/launcher-boot-*.log; do
+              [ -f "$f" ] && echo "::warning title=Stage 1c $(basename "$f")::$(tailnote "$f" 30)"
+            done
+            x86sim-src/ci/x86sim-ci.sh down --delete >/dev/null 2>&1 || true
+            # second try: a fresh device booted cold, not restored
+            s=$(date +%s)
+            x86sim device create --model "$X86SIM_CI_MODEL" "$PHONE" 2>&1 | tee -a "$ART/stage1-cold.log"
+            x86sim fidelity "$PHONE" "$X86SIM_CI_FIDELITY" 2>&1 | tee -a "$ART/stage1-cold.log"
+            x86sim start "$PHONE" --wait 120 2>&1 | tee -a "$ART/stage1-cold.log" || true
+            if ! timeout 960 x86sim --phone "$PHONE" wait home 900 2>&1 | tee -a "$ART/stage1-cold.log"; then
+              echo "::error title=Stage 1c cold boot::FAILED after $(( $(date +%s) - s ))s. Log tail:%0A$(tailnote "$ART/stage1-cold.log")"
+              f="$X86SIM_SCRATCH/launcher-boot-$PHONE.log"
+              [ -f "$f" ] && echo "::error title=Stage 1c launcher-boot-$PHONE.log::$(tailnote "$f" 30)"
+              exit 1
+            fi
+            how="booted cold (the restore from the saved state failed)"
+          fi
+          x86sim --phone "$PHONE" screenshot "$ART/stage1-home.png"
+          test -s "$ART/stage1-home.png"
+          echo "::notice title=Stage 1c boot::PASS, $PHONE at its home screen in $(( $(date +%s) - s ))s, $how, screenshot saved"
+
+      # ---- Stage 4: install, launch, screenshot -------------------------------------------------------------
+      - name: "Stage 4: install, launch and screenshot Trio"
+        id: run
+        if: steps.build.outcome == 'success' && steps.boot.outcome == 'success'
+        run: |
+          app="$DD/Build/Products/Debug-iphonesimulator/Trio.app"
+          bid=$(python3 -c 'import plistlib,sys; print(plistlib.load(open(sys.argv[1],"rb"))["CFBundleIdentifier"])' "$app/Info.plist")
+          x86sim --phone "$PHONE" install "$app" 2>&1 | tee "$ART/stage4-run.log"
+          x86sim --phone "$PHONE" launch "$bid" 2>&1 | tee -a "$ART/stage4-run.log"
+          sleep 45
+          x86sim --phone "$PHONE" screenshot "$ART/stage4-trio.png"
+          state=$(x86sim --phone "$PHONE" app-state "$bid" 2>&1 | tee -a "$ART/stage4-run.log" | tr '\n' ' ')
+          x86sim --phone "$PHONE" logs "$bid" > "$ART/stage4-trio-app.log" 2>&1 || true
+          if echo "$state" | grep -qi 'foreground'; then echo "::notice title=Stage 4 run::PASS, Trio ($bid) in the foreground 45s after launch: $state"
+          else echo "::error title=Stage 4 run::FAIL, Trio not in the foreground 45s after launch: $(echo "$state" | cut -c1-300)"; exit 1; fi
+
+      # ---- Stage 5: unit tests ------------------------------------------------------------------------------
+      - name: "Stage 5: run the TrioTests target"
+        id: tests
+        if: steps.build.outcome == 'success' && steps.boot.outcome == 'success'
+        run: |
+          s=$(date +%s)
+          run=$(ls "$DD"/Build/Products/*.xctestrun | head -1)
+          rc=0
+          timeout 5400 x86sim test "$PHONE" --xctestrun "$run" --only-testing TrioTests \
+            --junit "$ART/stage5-junit.xml" --result-bundle "$ART/stage5-TrioTests.xcresult" \
+            2>&1 | tee "$ART/stage5-tests.log" || rc=$?
+          t=$(( $(date +%s) - s ))
+          counts=$(python3 - "$ART/stage5-junit.xml" <<'PY' || echo "no JUnit file"
+          import sys, xml.etree.ElementTree as ET
+          r = ET.parse(sys.argv[1]).getroot()
+          suites = [r] if r.tag == "testsuite" else r.findall("testsuite")
+          n = lambda k: sum(int(s.get(k, 0)) for s in suites)
+          print(f"{n('tests')} tests, {n('failures')} failures, {n('errors')} errors, {n('skipped')} skipped")
+          PY
+          )
+          # name the failing tests (JUnit failure and error entries), first line of each message
+          fails=$(python3 - "$ART/stage5-junit.xml" <<'PY' 2>/dev/null | head -12 | cut -c1-300 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g' || true
+          import sys, xml.etree.ElementTree as ET
+          r = ET.parse(sys.argv[1]).getroot()
+          for tc in r.iter("testcase"):
+              for k in ("failure", "error"):
+                  f = tc.find(k)
+                  if f is not None:
+                      msg = (f.get("message") or f.text or "").strip().splitlines()
+                      print(f"{tc.get('classname')}.{tc.get('name')}: {msg[0] if msg else k}")
+          PY
+          )
+          [ -z "$fails" ] || echo "::warning title=Stage 5 failing tests::$fails"
+          if [ "$rc" = 0 ]; then echo "::notice title=Stage 5 tests::PASS in ${t}s: $counts"
+          else echo "::error title=Stage 5 tests::exit $rc after ${t}s: $counts"; exit 1; fi
+
+      - name: "Browser build monitor tests"
+        if: always() && steps.tests.outcome != 'skipped'
+        run: |
+          python3 - "$ART/stage5-junit.xml" <<'PY' || echo "::warning title=Browser build monitor tests::no JUnit file"
+          import sys, xml.etree.ElementTree as ET
+          r = ET.parse(sys.argv[1]).getroot()
+          cases = [tc for tc in r.iter("testcase") if "BrowserBuild" in (tc.get("classname") or "") + (tc.get("name") or "")]
+          bad = [tc for tc in cases if tc.find("failure") is not None or tc.find("error") is not None]
+          lines = [f"{len(cases)} browser build monitor tests, {len(bad)} failed"]
+          for tc in bad:
+              f = tc.find("failure") if tc.find("failure") is not None else tc.find("error")
+              msg = (f.get("message") or f.text or "").strip().splitlines()
+              lines.append(f"{tc.get('classname')}.{tc.get('name')}: {msg[0][:200] if msg else 'failed'}")
+          level = "error" if bad or not cases else "notice"
+          print(f"::{level} title=Browser build monitor tests::" + "%0A".join(l.replace("%", "%25") for l in lines[:20]))
+          PY
+
+      # ---- Stage 6: Release build for real iPhones, as Trio's TestFlight lane builds it, with signing off -------
+      # Nothing is signed or uploaded: this only shows whether gym's build (scheme Trio, Release, generic/platform=iOS)
+      # compiles here. The runner's copy keeps stage 3's project fixes
+      - name: "Stage 6: Release archive for iPhone (no signing, no upload)"
+        id: archive
+        if: always() && steps.build.outcome == 'success'
+        working-directory: trio
+        run: |
+          s=$(date +%s); rc=0
+          mkdir -p /mnt/x86sim/release
+          xcodebuild archive -workspace Trio.xcworkspace -scheme Trio -configuration Release \
+            -destination "generic/platform=iOS" -archivePath /mnt/x86sim/release/Trio.xcarchive \
+            -derivedDataPath /mnt/x86sim/dd-release \
+            -onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution \
+            -skipPackagePluginValidation -skipMacroValidation \
+            COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER="" \
+            2>&1 | tee "$ART/stage6-archive.log" || rc=$?
+          t=$(( $(date +%s) - s ))
+          xn=$(grep -h "^x86sim: " "$ART/stage6-archive.log" | sort -u | head -6 | cut -c1-300 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g' || true)
+          [ -z "$xn" ] || echo "::warning title=Stage 6 x86sim notes::$xn"
+          app=$(ls -d /mnt/x86sim/release/Trio.xcarchive/Products/Applications/*.app 2>/dev/null | head -1 || true)
+          if [ -n "$app" ]; then
+            info=$( {
+              echo "app: $(basename "$app"), $(du -sh "$app" | cut -f1)"
+              python3 -I - "$app/Info.plist" <<'PY' || true
+          import plistlib, sys
+          d = plistlib.load(open(sys.argv[1], "rb"))
+          print("Info.plist:", ", ".join(f"{k}={d.get(k)}" for k in ("CFBundleIdentifier", "CFBundleShortVersionString", "DTPlatformName", "DTSDKName", "MinimumOSVersion", "DTXcode", "DTXcodeBuild")))
+          PY
+              exe=$(python3 -I -c 'import plistlib,sys; print(plistlib.load(open(sys.argv[1],"rb"))["CFBundleExecutable"])' "$app/Info.plist" 2>/dev/null || echo Trio)
+              echo "binary: $(file -b "$app/$exe" | cut -c1-160)"
+              echo "Frameworks: $(ls "$app/Frameworks" 2>/dev/null | wc -l); PlugIns: $(ls "$app/PlugIns" 2>/dev/null | tr '\n' ' '); Watch: $(ls "$app/Watch" 2>/dev/null | tr '\n' ' ')"
+              echo "signature dir: $([ -d "$app/_CodeSignature" ] && echo present || echo none)"
+              ls /mnt/x86sim/release/Trio.xcarchive/dSYMs 2>/dev/null | wc -l | sed 's/^/dSYMs: /'
+            } 2>&1 | cut -c1-300 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')
+            echo "::notice title=Stage 6 archive contents::$info"
+          fi
+          if [ "$rc" = 0 ] && [ -n "$app" ]; then echo "::notice title=Stage 6 Release archive::PASS in ${t}s"
+          else
+            errs=$(grep -nE "(error|fatal error):|\*\* ARCHIVE FAILED" "$ART/stage6-archive.log" | grep -v "^.*warning:" | sort -t: -k2 -u | head -15 | cut -c1-260 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g' || true)
+            echo "::error title=Stage 6 Release archive::FAIL (exit $rc) after ${t}s. First errors:%0A$errs"; exit 1
+          fi
+
+      # ---- Always: collect and clean up ---------------------------------------------------------------------
+      - name: Collect device captures
+        if: always()
+        run: |
+          [ -x "$X86SIM_CI_DIR/bin/x86sim" ] || exit 0
+          x86sim-src/ci/x86sim-ci.sh collect "$ART" || true
+          df -h / /mnt > "$ART/disk.txt" || true
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: x86sim-test
+          path: /mnt/x86sim/artifacts
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Stop devices
+        if: always()
+        run: |
+          [ -x "$X86SIM_CI_DIR/bin/x86sim" ] || exit 0
+          x86sim-src/ci/x86sim-ci.sh down || true
