@@ -125,6 +125,18 @@ Code: `Trio/Sources/Services/BrowserBuildMonitor/`, screen: `Trio/Sources/Module
 6. Does the fork banner state (`disabled_fork`) need solving? If yes, it needs Administration: write
    or a manual step.
 
+## What was compiled and tested
+
+The branch builds with Xcode 27 for the iOS simulator, and the whole `Trio Tests` scheme passes
+(1469 tests, including the 46 new ones in `BrowserBuildMonitorTests.swift`). That ran on a GitHub
+macOS runner in jwoglom/trio, using Trio's own unit test job on a separate test-only branch,
+`browser-build-monitor-tests`, which is not meant for merging. SwiftFormat changed no files.
+
+The first build crashed the Swift compiler during code generation. The crash went away once the
+monitor stopped passing its stored `any RandomNumberGenerator` straight into the generic `inout`
+jitter functions (it now wraps it in `BrowserBuildRandomSource`). That this was the cause is an
+inference from the two runs, not something the compiler said.
+
 ## Not tested
 
 - No call has been made to GitHub with a real token. Enabling a `disabled_fork` workflow, the format
