@@ -85,7 +85,12 @@ jobs:
           lines = open(sys.argv[1], errors="replace").read().splitlines()
           out, seen = [], set()
           for i, l in enumerate(lines):
-              if re.search(r": error:|PhaseScriptExecution failed|Undefined symbol", l):
+              if l.startswith("Stack dump:"):
+                  # The frontend's own description of what it was doing when it crashed.
+                  chunk = "\n".join(x[:600] for x in lines[i: i + 8] if not x.startswith("0.  Program arguments"))
+                  if chunk[:200] not in seen:
+                      seen.add(chunk[:200]); out.insert(0, chunk)
+              elif re.search(r": error:|PhaseScriptExecution failed|Undefined symbol", l):
                   chunk = "\n".join(x[:300] for x in lines[i: i + 6])
                   if chunk[:200] not in seen:
                       seen.add(chunk[:200]); out.append(chunk)
