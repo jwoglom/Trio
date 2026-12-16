@@ -74,7 +74,7 @@ actor BrowserBuildMonitor {
     private let store: BrowserBuildStateStore
     private let notifier: BrowserBuildNotifier
     private let now: @Sendable () -> Date
-    private var generator: any RandomNumberGenerator
+    private var generator: BrowserBuildRandomSource
 
     private var state: BrowserBuildMonitorState
     private var isEvaluating = false
@@ -99,7 +99,7 @@ actor BrowserBuildMonitor {
         self.store = store
         self.notifier = notifier
         self.now = now
-        self.generator = generator
+        self.generator = BrowserBuildRandomSource(generator)
         state = store.load()
     }
 

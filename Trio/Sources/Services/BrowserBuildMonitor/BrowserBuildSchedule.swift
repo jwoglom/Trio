@@ -91,3 +91,21 @@ enum BrowserBuildSchedule {
         return earliest.addingTimeInterval(offset)
     }
 }
+
+/// A concrete random number generator that wraps any other one.
+///
+/// The monitor keeps its generator in a stored property so tests can pass a seeded one.
+/// Handing that `any RandomNumberGenerator` property straight to the generic, `inout`
+/// jitter functions made the Swift compiler crash while generating code (Xcode 27), so
+/// the generic functions always get this concrete type instead.
+struct BrowserBuildRandomSource: RandomNumberGenerator {
+    private var base: any RandomNumberGenerator
+
+    init(_ base: any RandomNumberGenerator) {
+        self.base = base
+    }
+
+    mutating func next() -> UInt64 {
+        base.next()
+    }
+}
