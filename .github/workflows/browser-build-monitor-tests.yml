@@ -1,0 +1,146 @@
+name: Browser build monitor prototype tests
+
+# Test-only branch, not meant for merging. This is Trio's own "Run Unit Tests"
+# job from unit_tests.yml, without the nightscout-only guard, so the browser
+# build monitor prototype can be compiled and tested on a macOS runner in a fork.
+on:
+  push:
+    branches:
+      - browser-build-monitor-tests
+  workflow_dispatch:
+
+concurrency:
+  group: browser-build-monitor-tests-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Run Unit Tests
+    runs-on: xcode-27
+    env:
+      DESTINATION: "platform=iOS Simulator,name=iPhone 17,OS=27.0"
+
+    steps:
+      - name: Select Xcode version
+        run: sudo xcode-select -s /Applications/Xcode_27.0.app/Contents/Developer
+
+      - name: Checkout code
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: Cache BuildTools (SwiftFormat)
+        uses: actions/cache@v5
+        with:
+          path: BuildTools/.build
+          key: ${{ runner.os }}-xcode27.0-buildtools-${{ hashFiles('BuildTools/Package.swift', 'BuildTools/Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-xcode27.0-buildtools-
+
+      - name: Boot simulator
+        run: |
+          UDID=$(xcrun simctl list -j devices available | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]["com.apple.CoreSimulator.SimRuntime.iOS-27-0"]
+          print(next(d["udid"] for d in devices if d["name"] == "iPhone 17"))
+          ')
+          echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID"
+
+      - name: Resolve Swift packages
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -workspace Trio.xcworkspace \
+            -scheme "Trio Tests" \
+            -onlyUsePackageVersionsFromResolvedFile
+
+      - name: Build for testing
+        id: build
+        run: |
+          set -o pipefail
+          xcodebuild build-for-testing \
+            -workspace Trio.xcworkspace \
+            -scheme "Trio Tests" \
+            -destination "$DESTINATION" \
+            -onlyUsePackageVersionsFromResolvedFile \
+            -disableAutomaticPackageResolution \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            -quiet \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            2>&1 | tee xcodebuild-build.log
+
+      # Annotations are the only part of a run that can be read without the logs,
+      # so compiler errors are copied into them in full.
+      - name: Build errors as annotations
+        if: failure() && steps.build.outcome == 'failure'
+        run: |
+          python3 - xcodebuild-build.log <<'PY'
+          import re, sys
+          lines = open(sys.argv[1], errors="replace").read().splitlines()
+          out, seen = [], set()
+          for i, l in enumerate(lines):
+              if re.search(r": error:|PhaseScriptExecution failed|Undefined symbol", l):
+                  chunk = "\n".join(x[:300] for x in lines[i: i + 6])
+                  if chunk[:200] not in seen:
+                      seen.add(chunk[:200]); out.append(chunk)
+          if not out:
+              out = ["\n".join(lines[-40:])]
+          for n, c in enumerate(out[:9], 1):
+              c = c[:3800].replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+              print(f"::error title=Build error {n}::{c}")
+          PY
+
+      - name: Uncommitted changes (SwiftFormat)
+        if: steps.build.outcome == 'success'
+        run: |
+          CHANGES=$(git status --porcelain -- . ':(exclude)xcodebuild-build.log')
+          if [ -n "$CHANGES" ]; then
+            echo "::warning title=SwiftFormat changed files::$(echo "$CHANGES" | tr '\n' ' ')"
+            git diff | head -c 3500 | python3 -c 'import sys; d=sys.stdin.read().replace("%","%25").replace("\r","").replace("\n","%0A"); print("::warning title=SwiftFormat diff::"+d)'
+          fi
+
+      - name: Wait for simulator boot
+        run: xcrun simctl bootstatus "$SIM_UDID" -b
+
+      - name: Run tests
+        id: run_tests
+        run: |
+          set -o pipefail
+          xcodebuild test-without-building \
+            -workspace Trio.xcworkspace \
+            -scheme "Trio Tests" \
+            -destination "$DESTINATION" \
+            -parallel-testing-enabled NO \
+            2>&1 | tee xcodebuild.log
+
+      - name: Test results as annotations
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          python3 - xcodebuild.log <<'PY'
+          import re, sys
+          try:
+              lines = open(sys.argv[1], errors="replace").read().splitlines()
+          except OSError:
+              print("::error title=Tests::no test log"); sys.exit(0)
+          ours = ("BrowserBuild", "Browser build")
+          passed = [l for l in lines if re.search(r"(Test|Suite).*passed", l) and any(o in l for o in ours)]
+          failed = [l for l in lines if re.search(r"(failed|recorded an issue|error:)", l) and any(o in l for o in ours)]
+          summary = [l for l in lines if re.search(r"Test run with \d+ tests|Executed \d+ tests|\*\* TEST", l)]
+          print("::notice title=Browser build monitor tests::" + f"{len(passed)} passed lines, {len(failed)} failure lines")
+          for n, i in enumerate(range(0, len(failed), 12)):
+              if n >= 6: break
+              c = "\n".join(x[:300] for x in failed[i:i+12]).replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+              print(f"::error title=Browser build monitor failures {n+1}::{c}")
+          other = [l for l in lines if re.search(r"✘|failed \(|recorded an issue", l) and not any(o in l for o in ours)]
+          if other:
+              c = "\n".join(x[:200] for x in other[:15]).replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+              print(f"::warning title=Other test failures::{c}")
+          c = "\n".join(summary[-6:]).replace("%", "%25").replace("\n", "%0A") or "no summary line"
+          print(f"::notice title=Whole test run::{c}")
+          PY
