@@ -271,6 +271,46 @@ jobs:
       - name: Sync clock
         run: sudo sntp -sS time.windows.com
 
+      # Optional: let Trio watch (and, with a token, keep running) this build workflow.
+      # Off unless the repository variable BROWSER_BUILD_MONITOR is set to:
+      #   watch    - Trio reads this public repository's workflow runs and tells you when the build
+      #              needs attention. No token is put in the app.
+      #   maintain - also puts the secret TRIO_BUILD_MONITOR_TOKEN in the app, so Trio can re-enable
+      #              this workflow, start a build every 7 days and re-run builds GitHub had no Mac for.
+      #              Use a fine-grained token for this repository only, with "Actions: Read and write"
+      #              and nothing else. Anyone with a copy of the app can extract it.
+      - name: Configure browser build monitor
+        if: vars.BROWSER_BUILD_MONITOR == 'watch' || vars.BROWSER_BUILD_MONITOR == 'maintain'
+        env:
+          MONITOR_MODE: ${{ vars.BROWSER_BUILD_MONITOR }}
+          MONITOR_TOKEN: ${{ secrets.TRIO_BUILD_MONITOR_TOKEN }}
+          MONITOR_REPO: ${{ github.repository }}
+          MONITOR_REF: ${{ env.TARGET_BRANCH }}
+        run: |
+          python3 - <<'PY'
+          import base64, os, plistlib
+          key = b"trio-browser-build-monitor"  # must match BrowserBuildConfiguration.obfuscationKey
+          settings = {
+              "com-trio-browser-build-repo": os.environ["MONITOR_REPO"],
+              "com-trio-browser-build-ref": os.environ["MONITOR_REF"],
+              "com-trio-browser-build-workflow": "build_trio.yml",
+          }
+          token = os.environ.get("MONITOR_TOKEN", "")
+          if os.environ["MONITOR_MODE"] == "maintain":
+              if token:
+                  data = bytes(b ^ key[i % len(key)] for i, b in enumerate(token.encode()))
+                  settings["com-trio-browser-build-token"] = base64.b64encode(data).decode()
+                  with open(os.environ["GITHUB_ENV"], "a") as env:
+                      env.write("TRIO_IPA_HAS_TOKEN=true\n")
+                  print("Browser build monitor: maintain mode, token included.")
+              else:
+                  print("::warning::BROWSER_BUILD_MONITOR is maintain but the TRIO_BUILD_MONITOR_TOKEN secret is empty. Building in watch mode.")
+          else:
+              print("Browser build monitor: watch mode, no token.")
+          with open(".browser-build-monitor.plist", "wb") as f:
+              plistlib.dump(settings, f)
+          PY
+
       # Build signed Trio IPA file
       - name: Fastlane Build & Archive
         run: bundle exec fastlane build_trio
@@ -292,6 +332,12 @@ jobs:
           FASTLANE_ISSUER_ID: ${{ secrets.FASTLANE_ISSUER_ID }}
           FASTLANE_KEY: ${{ secrets.FASTLANE_KEY }}
           MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+
+      # An IPA that carries the browser build monitor's token must not be uploaded as an artifact:
+      # artifacts of a public repository can be downloaded by any signed-in GitHub user.
+      - name: Keep IPA with token out of artifacts
+        if: always() && env.TRIO_IPA_HAS_TOKEN == 'true'
+        run: rm -f artifacts/*.ipa .browser-build-monitor.plist
 
       # Upload Build artifacts
       - name: Upload build log, IPA and Symbol artifacts

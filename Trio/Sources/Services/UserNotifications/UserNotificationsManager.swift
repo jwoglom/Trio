@@ -238,6 +238,13 @@ extension BaseUserNotificationsManager: UNUserNotificationCenterDelegate {
             return
         }
 
+        if userInfo[UserNotificationBrowserBuildNotifier.userInfoKey] != nil {
+            Task { @MainActor in
+                TrioApp.resolver.resolve(Router.self)?.mainModalScreen.send(.browserBuildStatus)
+            }
+            return
+        }
+
         // Handle quick snooze actions (from notification action buttons).
         if let quickAction = NotificationResponseAction(rawValue: response.actionIdentifier) {
             Task { @MainActor [weak self] in

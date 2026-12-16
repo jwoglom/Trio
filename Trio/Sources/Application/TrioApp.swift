@@ -91,6 +91,8 @@ extension Notification.Name {
         resolver.resolve(TrioAlertManager.self)!.replayUnacknowledgedAlerts()
 
         startTelemetry()
+        // Only does anything in builds that opted in (see BrowserBuildConfiguration).
+        Task.detached(priority: .utility) { await BrowserBuildMonitor.shared.start() }
     }
 
     /// Telemetry starts here, not in `AppDelegate.didFinishLaunching`: resolving
