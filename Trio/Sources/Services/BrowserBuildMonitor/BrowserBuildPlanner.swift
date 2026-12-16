@@ -321,15 +321,15 @@ enum BrowserBuildPlanner {
         if let newestFinished, newestFinished.outcome == .runnerUnavailable {
             if newestFinished.runAttempt < policy.maximumRunAttempts {
                 wanted = (
-                    .rerunFailedJobs(runID: newestFinished.runID),
-                    newestFinished.createdAt,
-                    "Re-run after GitHub had no macOS runner"
+                    kind: BrowserBuildPendingAction.Kind.rerunFailedJobs(runID: newestFinished.runID),
+                    earliest: newestFinished.createdAt,
+                    reason: "Re-run after GitHub had no macOS runner"
                 )
             } else {
                 wanted = (
-                    .dispatch,
-                    newestFinished.createdAt,
-                    "Start a fresh build after \(newestFinished.runAttempt) tries without a macOS runner"
+                    kind: BrowserBuildPendingAction.Kind.dispatch,
+                    earliest: newestFinished.createdAt,
+                    reason: "Start a fresh build after \(newestFinished.runAttempt) tries without a macOS runner"
                 )
             }
         } else if lastBuild.map({ now.timeIntervalSince($0.createdAt) >= policy.rebuildAfter }) ?? true {
@@ -341,7 +341,7 @@ enum BrowserBuildPlanner {
                 earliest = max(earliest, streak.latest.createdAt.addingTimeInterval(delay))
             }
             let reason = lastBuild == nil ? "No successful build found" : "Last successful build is over 7 days old"
-            wanted = (.dispatch, earliest, reason)
+            wanted = (kind: BrowserBuildPendingAction.Kind.dispatch, earliest: earliest, reason: reason)
         }
 
         guard let wanted else {
