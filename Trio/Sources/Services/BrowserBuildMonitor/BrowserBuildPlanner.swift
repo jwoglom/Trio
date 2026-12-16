@@ -278,7 +278,7 @@ enum BrowserBuildPlanner {
         }
 
         // 2. Problems that come from the run history.
-        let lastBuild = lastBuild(in: reports)
+        let lastBuild = Self.lastBuild(in: reports)
         let streak = failureStreak(in: reports)
         if let streak, now.timeIntervalSince(streak.since) >= policy.failureStreakAlertAfter {
             plan.problems.append(BrowserBuildProblem(
