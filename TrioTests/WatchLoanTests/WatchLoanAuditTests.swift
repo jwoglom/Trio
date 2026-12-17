@@ -200,6 +200,50 @@ import Testing
         #expect(result.unexplained == 0)
     }
 
+    /// What a pump delivers in the window when it runs each rate change from its next 5-minute cycle, a whole cycle
+    /// late. `booked` holds each rate from its minute until the next one's.
+    static func deliveredFiveMinutesLate(_ booked: [(from: Double, rate: Decimal)], hours: Double) -> Double {
+        let lag = 5.0
+        return booked.enumerated().reduce(0.0) { units, segment in
+            let from = max(segment.element.from + lag, 0)
+            let until = min((booked.dropFirst(segment.offset + 1).first?.from ?? .infinity) + lag, hours * 60)
+            return units + NSDecimalNumber(decimal: segment.element.rate).doubleValue * max(until - from, 0) / 60
+        }
+    }
+
+    /// A 2-hour loan of a pump with 0.001 U pulses. The phone's temp ends as the loan starts and the watch's last
+    /// temp as it ends, so the lag's gap is 5 minutes at the difference between those two rates.
+    static func loanWithLateRateChanges(before: Decimal, last: Decimal) -> WatchLoanAudit.Input {
+        let delivered = deliveredFiveMinutesLate([(-30, before), (0, 1), (30, 0.4), (60, 1), (90, last)], hours: 2)
+        var audit = input(delivered: delivered, events: [
+            temp(-30, rate: before, duration: 30),
+            temp(30, rate: 0.4, duration: 30),
+            temp(90, rate: last, duration: 30)
+        ])
+        audit.pulse = 0.001
+        return audit
+    }
+
+    @Test(
+        "Rate changes the pump runs 5 minutes late, end rates 1.8 U/h apart: the 0.15 U gap stays inside the band",
+        arguments: [(2.3, 0.5), (0.5, 2.3)] as [(Decimal, Decimal)]
+    ) func rateChangeLagAtTheBand(before: Decimal, last: Decimal) {
+        let result = WatchLoanAudit.evaluate(Self.loanWithLateRateChanges(before: before, last: last))
+        #expect(abs(abs(result.actual - result.expected) - 0.15) < 1E-9)
+        #expect(result.unexplained == 0)
+        #expect(!result.isShortfall)
+    }
+
+    @Test("The same changes with end rates 1.83 U/h apart pass the band: booked when over, a shortfall when under")
+    func rateChangeLagPastTheBand() {
+        let over = WatchLoanAudit.evaluate(Self.loanWithLateRateChanges(before: 2.33, last: 0.5))
+        #expect(abs(over.unexplained - 0.152) < 1E-9)
+        #expect(!over.isShortfall)
+        let under = WatchLoanAudit.evaluate(Self.loanWithLateRateChanges(before: 0.5, last: 2.33))
+        #expect(under.isShortfall)
+        #expect(under.unexplained == 0)
+    }
+
     @Test("Pod lifetime: from activation at 0 U, all booked doses against the pod's total") func podLifetime() {
         var input = Self.input(hours: 24, delivered: 0, events: [Self.bolus(60, 5), Self.bolus(600, 3)])
         input.startUnits = 0
