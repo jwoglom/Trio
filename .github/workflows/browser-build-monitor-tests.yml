@@ -11,7 +11,7 @@ on:
 
 concurrency:
   group: browser-build-monitor-tests-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -49,6 +49,8 @@ jobs:
           xcrun simctl boot "$UDID"
 
       - name: Resolve Swift packages
+        # A run on 2026-12-18 hung here for over an hour; give up and retry instead.
+        timeout-minutes: 20
         run: |
           xcodebuild -resolvePackageDependencies \
             -workspace Trio.xcworkspace \
