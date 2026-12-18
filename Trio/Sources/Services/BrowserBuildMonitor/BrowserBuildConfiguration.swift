@@ -3,7 +3,7 @@ import Foundation
 /// Where this copy of Trio was built, and the token (if any) the build gave it.
 ///
 /// The browser build writes these keys into BuildDetails.plist (see scripts/capture-build-details.sh)
-/// only when the person building opted in. A build without them has no monitor at all.
+/// by default; a build without them (local builds, or BROWSER_BUILD_MONITOR=off) has no monitor at all.
 struct BrowserBuildConfiguration: Equatable {
     static let repositoryKey = "com-trio-browser-build-repo"
     static let refKey = "com-trio-browser-build-ref"
@@ -16,7 +16,7 @@ struct BrowserBuildConfiguration: Equatable {
     let ref: String
     /// The workflow file name, normally `build_trio.yml`.
     let workflowFile: String
-    /// A fine-grained token with Actions read/write on `repository` only, or nil for watch-only.
+    /// The browser build's GH_PAT, or nil for watch-only.
     let token: String?
 
     var canWrite: Bool { !(token ?? "").isEmpty }
@@ -62,7 +62,7 @@ struct BrowserBuildConfiguration: Equatable {
     // MARK: Token encoding
 
     /// The token is stored XOR-ed with this key and base64-encoded, so it does not show up as a
-    /// `github_pat_…` string to secret scanners or a casual `strings` on the app. This is NOT
+    /// `ghp_…` or `github_pat_…` string to secret scanners or a casual `strings` on the app. This is NOT
     /// protection: anyone with the IPA can undo it in a minute. See the write-up for what that means.
     static let obfuscationKey = Array("trio-browser-build-monitor".utf8)
 
