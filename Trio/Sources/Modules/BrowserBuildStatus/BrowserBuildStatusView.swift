@@ -124,9 +124,9 @@ struct BrowserBuildStatusView: View {
             header: Text("Automatic builds"),
             footer: Text(
                 configuration.canWrite ?
-                    "When on, Trio turns the build workflow back on if GitHub disabled it, starts a build when the last one is over 7 days old, and re-runs builds GitHub had no Mac for. It does this outside US business hours. The token in this build can also start, cancel and delete workflow runs and read build artifacts in this repository, and anyone with a copy of this app can extract it."
+                    "When on, Trio turns the build workflow back on if GitHub disabled it, starts a build when the last one is over 7 days old, and re-runs builds GitHub had no Mac for. It does this outside US business hours. To do this, the build put your GH_PAT token in the app. That token can also change code and settings in your GitHub repositories, and anyone with a copy of this app can extract it."
                     :
-                    "This build has no GitHub token, so Trio only watches the build and tells you when it needs attention."
+                    "This build has no GitHub token in it, so Trio only watches the build and tells you when it needs attention."
             )
         ) {
             if configuration.canWrite {
@@ -218,7 +218,7 @@ struct BrowserBuildStatusView: View {
             return String(localized: "Open your repository's Actions tab on GitHub and enable workflows, then enable the build workflow.")
         case .cannotReachRepository:
             return String(
-                localized: "The token in this build may have expired or been revoked, or the repository was renamed or made private. A new build with a new token fixes this."
+                localized: "The token in this build may have expired or been revoked, or the repository was renamed or made private. Updating the GH_PAT secret and running a new build fixes this."
             )
         case .noRecentBuild:
             return String(

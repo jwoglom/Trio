@@ -63,8 +63,8 @@ echo "${submodules_info}" | while IFS="|" read -r submodule_name sub_branch sub_
 done
 
 # --- Browser build monitor (opt-in) ---
-# The browser build writes this file only when the repository variable BROWSER_BUILD_MONITOR is set.
-# It holds the repository, branch and workflow, and in "maintain" mode the GitHub token (concealed,
+# The browser build writes this file unless the repository variable BROWSER_BUILD_MONITOR is off.
+# It holds the repository, branch and workflow, and, when GH_PAT is set, that token (concealed,
 # not encrypted). Merge it without printing it. Remove any old keys first so a build without the
 # file never carries an older build's token.
 for key in com-trio-browser-build-repo com-trio-browser-build-ref com-trio-browser-build-workflow com-trio-browser-build-token; do

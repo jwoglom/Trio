@@ -1,60 +1,56 @@
 # Browser Build Monitor (prototype)
 
-Trio watches the GitHub Actions workflow that builds it (`build_trio.yml` on the user's fork) and,
-if the person building opted in with a token, keeps that workflow running: it re-enables the
-workflow when GitHub disables it, starts a build when the last good one is over 7 days old,
-re-runs builds that GitHub could not find a macOS runner for, and tells the user when the build has
-needed attention for 5 days.
+Trio watches the GitHub Actions workflow that builds it (`build_trio.yml` on the user's fork) and
+keeps that workflow running: it re-enables the workflow when GitHub disables it, starts a build when
+the last good one is over 7 days old, re-runs builds that GitHub could not find a macOS runner for,
+and tells the user when the build has needed attention for 5 days.
 
 This is a prototype for discussion. It touches no dosing, pump, CGM or Core Data code.
 
 ## Turning it on
 
-Repository variable `BROWSER_BUILD_MONITOR` (Settings > Secrets and variables > Actions > Variables):
+Nothing to set up. Every browser build puts the monitor's settings in the app:
 
-| Value | What goes into the app | What Trio does |
+| Situation | What goes into the app | What Trio does |
 |---|---|---|
-| unset | nothing | nothing (the default) |
-| `watch` | repository, branch, workflow name | reads the public repository's runs; notifies on a disabled workflow or no build for 35 days |
-| `maintain` | the above plus the secret `TRIO_BUILD_MONITOR_TOKEN` | everything below |
+| default, `GH_PAT` secret set (every working browser build) | repository, branch, workflow name, **`GH_PAT`** | everything below |
+| default, no `GH_PAT` | repository, branch, workflow name | reads the public repository's runs; notifies on a disabled workflow, failing builds, or no build for 35 days |
+| repository variable `BROWSER_BUILD_MONITOR` = `watch` | repository, branch, workflow name | as above, without the token |
+| repository variable `BROWSER_BUILD_MONITOR` = `off` | nothing | nothing |
 
-`maintain` without the secret falls back to `watch` with a warning in the run.
+Builds made in Xcode on a Mac get none of this, so they have no monitor.
 
-The token should be a **fine-grained personal access token**, resource owner = the user, repository
-access = **only the Trio fork**, repository permissions = **Actions: Read and write** (Metadata: Read
-is added automatically). Nothing else.
+## Why the token is GH_PAT
 
-## What a token can and cannot be limited to
+The design asked for a token made by the build workflow, scoped to only enabling, starting and
+reading this workflow, with no extra setup for the user. GitHub does not allow that:
 
-GitHub has no permission for "enable a workflow only if it is disabled". The narrowest token that
-can do what the monitor needs is Actions: Read and write on one repository. With it, anyone who
-holds the token can, **on that repository only**:
+- `GITHUB_TOKEN` stops working when the job ends (at most 24 hours), and GitHub App installation
+  tokens last one hour. Neither can be kept in an app for 90 days.
+- Fine-grained personal access tokens can only be made by a person in GitHub's settings. There is no
+  API to create one, so the workflow cannot mint a narrow token.
+- GitHub has no permission for "enable a workflow only if it is disabled" in any case. The narrowest
+  token that could do the job is Actions: Read and write on one repository.
 
-- enable or disable any workflow
-- start any workflow that has `workflow_dispatch`, on any branch (including `create_certs.yml`)
-- re-run, cancel and delete workflow runs, and delete their logs
-- read logs, and download and delete artifacts
-- read and change Actions caches
+The only lasting credential the workflow has is the user's `GH_PAT`, which every browser build
+already needs. James chose to put it in the app (2026-12-18) so users need no extra setup.
 
-It can **not**: read or change secrets or variables, push code, edit workflow files, change repository
-settings, or reach any other repository. (Repository secrets need "Secrets"; workflow files need
-"Workflows" plus "Contents"; repository-level Actions settings need "Administration".)
+What the monitor needs from it: Actions read/write on the fork (enable workflow, dispatch, re-run
+failed jobs, cancel, read runs, jobs, annotations and logs). Both kinds of `GH_PAT` the browser build
+accepts work: a classic token with `repo` and `workflow`, or a fine-grained one with Actions access.
 
-Two things James asked for are **not** possible with that token:
+Still not possible, whatever the token:
 
 1. **"Enable actions on forked repository"** (the banner a new fork shows on its Actions tab). GitHub
-   has no documented API for that banner. The repository-level switch
-   (`PUT /repos/{o}/{r}/actions/permissions`) needs **Administration: write**, which can also change
-   repository settings such as its name, visibility and branch protection. The prototype does not ask for it. It
-   tries `PUT .../workflows/build_trio.yml/enable`, which is documented for `disabled_manually` and
-   `disabled_inactivity`; whether it also clears `disabled_fork` is **untested**. If it fails, the
-   user is told.
-2. **A token whose expiry matches the build's 90 days.** Fine-grained tokens can only be made by a
-   person in GitHub's settings (no API), with an expiry of 1 to 366 days or none (an organization can
-   cap it). `GITHUB_TOKEN` dies with the job and GitHub App installation tokens last one hour, so the
-   build cannot mint a fresh 90-day token itself. The user makes one token once; each build embeds
-   it. Trio reads GitHub's `GitHub-Authentication-Token-Expiration` header and shows the expiry. When
-   it expires, reads fail and after 5 days the user is told.
+   has no documented API for that banner. The prototype calls
+   `PUT .../workflows/build_trio.yml/enable`, which is documented for `disabled_manually` and
+   `disabled_inactivity`; whether it also clears `disabled_fork` is **untested**. (A classic `GH_PAT`
+   with `repo` could also call the repository-level `PUT /repos/{o}/{r}/actions/permissions`; the
+   prototype does not.) If it fails, the user is told.
+2. **A token whose expiry matches the build's 90 days.** The app holds whatever `GH_PAT` the build
+   had. Trio reads GitHub's `GitHub-Authentication-Token-Expiration` header and shows the expiry
+   when there is one (browser build guides suggest a token with no expiry). When the token stops
+   working, reads fail and after 5 days the user is told to update `GH_PAT` and build again.
 
 ## Security risks, plainly
 
@@ -63,22 +59,28 @@ Two things James asked for are **not** possible with that token:
   protection. Anyone who has the IPA can recover it in minutes. Keychain does not help: the token has
   to be in the IPA to reach the phone in the first place.
 - **Who has the IPA:** the user; TestFlight testers they share the build with (for example family);
-  Apple. **Not** the public, because the workflow now deletes the IPA from the uploaded build
-  artifacts when it carries a token. Without that step, anyone signed in to GitHub could download the
-  IPA from a public fork's run and take the token.
-- **Blast radius if it leaks:** the Actions powers above on the user's Trio fork. The worst realistic
-  abuse is burning the user's free Actions minutes, disabling their build workflow, deleting run
-  history, or starting `create_certs.yml` and similar workflows repeatedly. A leaked token cannot read
-  the Apple or match secrets or change code. Starting `build_trio.yml` builds the user's own code with
-  the user's own secrets and uploads it to the user's own TestFlight, so it cannot inject code.
-- **Owner-account abuse.** The token acts as the user. Runs it starts show as started by them, and
-  minutes are counted against their account (GitHub's standard runners are free on public repositories).
+  Apple; anyone who gets the app off an unlocked phone. **Not** the public, because the workflow now
+  deletes the IPA from the uploaded build artifacts when it carries a token. Without that step,
+  anyone signed in to GitHub could download the IPA from a public fork's run and take the token.
+- **Blast radius if it leaks is large.** A classic `GH_PAT` with `repo` and `workflow` acts as the
+  user on **every repository they can reach**, public and private:
+  - push code to the user's Trio fork, including its workflow files. The next build signs that code
+    and puts it on the user's phone through TestFlight. **This is a path to changing the app that
+    doses insulin.**
+  - read the Match-Secrets repository (encrypted signing certificates; with `MATCH_PASSWORD`, which is
+    not in the app, they decrypt), and read or change any other repository of theirs.
+  - change repository settings, delete branches, start any workflow, burn Actions minutes.
+  A fine-grained `GH_PAT` limited to the user's repositories narrows the "every repository" part but
+  still allows pushing code if it has Contents write, which the browser build needs for syncing.
+- **Owner-account abuse.** Everything done with the token shows as done by the user.
 - **Never logged.** The token is passed to the build in a file, not an environment variable, so it
-  cannot appear in xcodebuild's build-setting dump inside the uploaded `buildlog`. The workflow
-  step never prints it. The app never logs it, sends it only to `api.github.com`, and strips it from
-  the redirect GitHub uses for log downloads.
-- **Opt-in and disclosure.** Off by default. The status screen states what the token can do and that
-  it can be extracted. A user can switch automatic builds off in the app and keep only the watching.
+  cannot appear in xcodebuild's build-setting dump inside the uploaded `buildlog`. The workflow step
+  never prints it. The app never logs it, sends it only to `api.github.com`, and strips it from the
+  redirect GitHub uses for log downloads.
+- **Disclosure and switching off.** The Browser Build screen says the token is in the app, what it
+  can do, and that it can be extracted. A user can switch automatic builds off in the app (the token
+  is then never sent), or set `BROWSER_BUILD_MONITOR` to `watch` or `off` and build again to remove
+  it from the app.
 
 ## What the app does
 
@@ -111,19 +113,21 @@ Code: `Trio/Sources/Services/BrowserBuildMonitor/`, screen: `Trio/Sources/Module
   GitHub refusing the token (401/403/404) for 5 days, or no good build for 14 days (35 in watch
   mode). Tapping it opens the Browser Build screen, also reachable from Settings > Features.
 
+## Decided
+
+- 2026-12-18 (James): the token is the browser build's `GH_PAT`, made by nobody new; no GitHub App;
+  no extra setup for users. Builds without a `GH_PAT` still embed the repository so the app can check.
+- 2026-12-18 (James): a TestFlight upload every 7 days is fine even when nothing changed.
+
 ## Open questions for James
 
-1. Should the token be a fine-grained PAT the user makes (this prototype), or should we ship a GitHub
-   App (installation tokens can be scoped to Actions on one repository, but need a server to mint
-   them, which puts the Foundation in the middle)?
-2. Is it acceptable that TestFlight testers the user shares with can extract the token?
-3. A build every 7 days means a TestFlight upload every 7 days, even with no code change. Should the
-   monitor dispatch only when the build is within, say, 30 days of expiring?
-4. Should the monitor dispatch at all when the scheduled run already builds monthly, or only fix
-   what stops that schedule (disabled workflow, runner shortages)?
-5. Is 08:00 ET to 18:00 PT the right definition of US business hours, and is an 8-hour spread right?
-6. Does the fork banner state (`disabled_fork`) need solving? If yes, it needs Administration: write
-   or a manual step.
+1. Should the 7-day rebuild be on by default for everyone, or only fix what stops the existing
+   monthly schedule (disabled workflow, runner shortages)?
+2. Is 08:00 ET to 18:00 PT the right definition of US business hours, and is an 8-hour spread right?
+3. Does the fork banner state (`disabled_fork`) need solving? A classic `GH_PAT` could flip the
+   repository-level Actions switch; the prototype does not try.
+4. Given what a leaked `GH_PAT` can do (push code that gets built into the app), should the app
+   warn users who share their TestFlight build with others?
 
 ## What was compiled and tested
 
