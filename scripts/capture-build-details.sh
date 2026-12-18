@@ -62,7 +62,7 @@ echo "${submodules_info}" | while IFS="|" read -r submodule_name sub_branch sub_
     /usr/libexec/PlistBuddy -c "Add :${submodules_key}:${submodule_name}:commit_sha string ${sub_sha}" "${info_plist_path}"
 done
 
-# --- Browser build monitor (opt-in) ---
+# --- Browser build monitor ---
 # The browser build writes this file unless the repository variable BROWSER_BUILD_MONITOR is off.
 # It holds the repository, branch and workflow, and, when GH_PAT is set, that token (concealed,
 # not encrypted). Merge it without printing it. Remove any old keys first so a build without the
