@@ -59,6 +59,7 @@ jobs:
 
       - name: Build for testing
         id: build
+        timeout-minutes: 50
         run: |
           set -o pipefail
           xcodebuild build-for-testing \
