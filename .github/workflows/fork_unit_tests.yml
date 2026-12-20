@@ -1,0 +1,12 @@
+# Fork-only: runs the unit tests on jwoglom/Trio to try the CI changes on
+# GitHub's runners. Not for upstream.
+name: Unit tests (fork run)
+
+on:
+  push:
+    branches:
+      - ci/unit-tests-simulator-service-fork-run
+
+jobs:
+  unit-tests:
+    uses: ./.github/workflows/unit_tests.yml

@@ -9,7 +9,7 @@ jobs:
   algorithm-package:
     name: Algorithm Package (swift test)
     runs-on: xcode-27
-    if: github.repository_owner == 'nightscout'
+    if: github.repository_owner == 'nightscout' || github.repository_owner == 'jwoglom'
     # Passes in 1-2 minutes; without a limit a hung job runs to GitHub's 6 hours.
     timeout-minutes: 20
 
@@ -72,7 +72,7 @@ jobs:
   test:
     name: Run Unit Tests
     runs-on: xcode-27
-    if: github.repository_owner == 'nightscout'
+    if: github.repository_owner == 'nightscout' || github.repository_owner == 'jwoglom'
     # Passing runs take 26-60 minutes (cold DerivedData at the top end). Without
     # a limit a hung xcodebuild holds the runner until GitHub's 6-hour limit and
     # the run ends with no log at all.
