@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - ci/unit-tests-simulator-service-fork-run
+      - ci/unit-tests-xcode-27.2-fork-run
 
 jobs:
   unit-tests:
