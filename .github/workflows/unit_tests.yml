@@ -84,8 +84,19 @@ jobs:
       DERIVED_DATA: "~/Library/Developer/Xcode/DerivedData"
 
     steps:
+      # CoreSimulatorService is a system-wide daemon shared by every Xcode on
+      # the image. If it was started under another Xcode (the image ships
+      # several), xcodebuild for this one can fail to list simulator devices:
+      # package resolution then stalls and the build reports "Unable to find a
+      # device matching the provided destination specifier" for a device simctl
+      # has just booted. Restart the service under the selected Xcode before
+      # anything asks it for devices.
       - name: Select Xcode version
-        run: sudo xcode-select -s /Applications/Xcode_27.0.app/Contents/Developer
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.0.app/Contents/Developer
+          xcrun simctl shutdown all || true
+          sudo killall -9 com.apple.CoreSimulator.CoreSimulatorService || true
+          xcrun simctl list runtimes
 
       - name: Checkout code
         uses: actions/checkout@v5
