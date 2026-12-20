@@ -81,8 +81,8 @@ jobs:
     env:
       # The Xcode the tests build with and the iOS simulator runtime they run
       # on; the cache keys and the destination follow them.
-      XCODE_VERSION: "27.0"
-      SIM_OS: "27.0"
+      XCODE_VERSION: "27.2"
+      SIM_OS: "27.2"
       # Default DerivedData location — deliberately OUTSIDE the repo working
       # tree. The Swiftformat build phase formats "${SRCROOT}", so anything
       # placed inside the checkout (as an earlier revision did with
