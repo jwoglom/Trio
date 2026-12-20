@@ -80,9 +80,12 @@ jobs:
 
     env:
       # The Xcode the tests build with and the iOS simulator runtime they run
-      # on; the cache keys and the destination follow them.
-      XCODE_VERSION: "27.0"
-      SIM_OS: "27.0"
+      # on; the cache keys and the destination follow them. On runner image
+      # xcode-27-arm64 20261216.0451.1 (which added the Xcode 27.3 RC and
+      # CoreSimulator 1215.3), Xcode 27.0's xcodebuild stalls listing
+      # simulators and building, while 27.2 builds and tests normally.
+      XCODE_VERSION: "27.2"
+      SIM_OS: "27.2"
       # Default DerivedData location — deliberately OUTSIDE the repo working
       # tree. The Swiftformat build phase formats "${SRCROOT}", so anything
       # placed inside the checkout (as an earlier revision did with
@@ -245,6 +248,9 @@ jobs:
           fi
 
       - name: Build for testing
+        # About 24 minutes cold, less from a warm DerivedData. A step limit,
+        # unlike the job's, still runs the diagnostics and keeps the log.
+        timeout-minutes: 45
         run: |
           set -o pipefail
           _start=$(date +%s)
@@ -344,6 +350,7 @@ jobs:
 
       - name: Run tests
         id: run_tests
+        timeout-minutes: 30
         run: |
           set -o pipefail
           _start=$(date +%s)
