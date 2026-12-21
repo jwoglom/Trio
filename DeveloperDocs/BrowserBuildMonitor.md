@@ -136,6 +136,9 @@ The branch builds with Xcode 27 for the iOS simulator, and the whole `Trio Tests
 macOS runner in jwoglom/trio, using Trio's own unit test job on a separate test-only branch,
 `browser-build-monitor-tests`, which is not meant for merging. SwiftFormat changed no files.
 
+The GH_PAT version (2026-12-18 changes) passed the same 1469 tests on 2026-12-21 with Xcode 27.2.
+Xcode 27.0 hangs while building on the current GitHub runner image, so the test branch uses 27.2.
+
 The first build crashed the Swift compiler during code generation. The crash went away once the
 monitor stopped passing its stored `any RandomNumberGenerator` straight into the generic `inout`
 jitter functions (it now wraps it in `BrowserBuildRandomSource`). That this was the cause is an
