@@ -18,11 +18,15 @@ jobs:
     name: Run Unit Tests
     runs-on: xcode-27
     env:
-      DESTINATION: "platform=iOS Simulator,name=iPhone 17,OS=27.0"
+      DESTINATION: "platform=iOS Simulator,name=iPhone 17,OS=27.2"
 
     steps:
       - name: Select Xcode version
-        run: sudo xcode-select -s /Applications/Xcode_27.0.app/Contents/Developer
+        # Xcode 27.0 hangs on runner image 20261216.0451.1; 27.2 works.
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
+          xcrun simctl shutdown all || true
+          sudo killall -9 com.apple.CoreSimulator.CoreSimulatorService || true
 
       - name: Checkout code
         uses: actions/checkout@v5
@@ -34,15 +38,15 @@ jobs:
         uses: actions/cache@v5
         with:
           path: BuildTools/.build
-          key: ${{ runner.os }}-xcode27.0-buildtools-${{ hashFiles('BuildTools/Package.swift', 'BuildTools/Package.resolved') }}
+          key: ${{ runner.os }}-xcode27.2-buildtools-${{ hashFiles('BuildTools/Package.swift', 'BuildTools/Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-xcode27.0-buildtools-
+            ${{ runner.os }}-xcode27.2-buildtools-
 
       - name: Boot simulator
         run: |
           UDID=$(xcrun simctl list -j devices available | python3 -c '
           import json, sys
-          devices = json.load(sys.stdin)["devices"]["com.apple.CoreSimulator.SimRuntime.iOS-27-0"]
+          devices = json.load(sys.stdin)["devices"]["com.apple.CoreSimulator.SimRuntime.iOS-27-2"]
           print(next(d["udid"] for d in devices if d["name"] == "iPhone 17"))
           ')
           echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
