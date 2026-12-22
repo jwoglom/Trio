@@ -136,10 +136,22 @@ The branch builds with Xcode 27 for the iOS simulator, and the whole `Trio Tests
 macOS runner in jwoglom/trio, using Trio's own unit test job on a separate test-only branch,
 `browser-build-monitor-tests`, which is not meant for merging. SwiftFormat changed no files.
 
+The GH_PAT version (2026-12-18 changes) passed the same 1469 tests on 2026-12-21 with Xcode 27.2.
+Xcode 27.0 hangs while building on the current GitHub runner image, so the test branch uses 27.2.
+
 The first build crashed the Swift compiler during code generation. The crash went away once the
 monitor stopped passing its stored `any RandomNumberGenerator` straight into the generic `inout`
 jitter functions (it now wraps it in `BrowserBuildRandomSource`). That this was the cause is an
 inference from the two runs, not something the compiler said.
+
+## Agentic test (2026-12-21)
+
+The trio-test-harness simulator run on jwoglom/Trio PR 19 (watch-only, pointed at jwoglom/trio) found the
+Browser Build section, status screen, build list, watch-only note and Check now all working, and the
+"Browser Build needs attention" notification delivered. Tapping it opened the home screen instead of the
+status screen. The likely cause is that Trio sets its notification delegate only after Core Data loads,
+so a tap that launches the app is dropped. `EarlyNotificationResponses` now takes taps from launch and
+hands them to `BaseUserNotificationsManager` once it exists. That cause is an inference, not yet re-tested.
 
 ## Not tested
 
