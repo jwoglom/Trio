@@ -144,6 +144,15 @@ monitor stopped passing its stored `any RandomNumberGenerator` straight into the
 jitter functions (it now wraps it in `BrowserBuildRandomSource`). That this was the cause is an
 inference from the two runs, not something the compiler said.
 
+## Agentic test (2026-12-21)
+
+The trio-test-harness simulator run on jwoglom/Trio PR 19 (watch-only, pointed at jwoglom/trio) found the
+Browser Build section, status screen, build list, watch-only note and Check now all working, and the
+"Browser Build needs attention" notification delivered. Tapping it opened the home screen instead of the
+status screen. The likely cause is that Trio sets its notification delegate only after Core Data loads,
+so a tap that launches the app is dropped. `EarlyNotificationResponses` now takes taps from launch and
+hands them to `BaseUserNotificationsManager` once it exists. That cause is an inference, not yet re-tested.
+
 ## Not tested
 
 - No call has been made to GitHub with a real token. Enabling a `disabled_fork` workflow, the format
