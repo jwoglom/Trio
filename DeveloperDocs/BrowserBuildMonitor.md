@@ -149,9 +149,17 @@ inference from the two runs, not something the compiler said.
 The trio-test-harness simulator run on jwoglom/Trio PR 19 (watch-only, pointed at jwoglom/trio) found the
 Browser Build section, status screen, build list, watch-only note and Check now all working, and the
 "Browser Build needs attention" notification delivered. Tapping it opened the home screen instead of the
-status screen. The likely cause is that Trio sets its notification delegate only after Core Data loads,
-so a tap that launches the app is dropped. `EarlyNotificationResponses` now takes taps from launch and
-hands them to `BaseUserNotificationsManager` once it exists. That cause is an inference, not yet re-tested.
+status screen. Two things in Trio, read from the code, would cause that when the tap launches the app:
+
+- The notification delegate is set only after Core Data loads, and iOS drops a launching tap that has no
+  delegate by the end of `didFinishLaunching`. `EarlyNotificationResponses` now holds such taps until
+  `BaseUserNotificationsManager` takes over.
+- Even a screen requested before the main view exists was cleared: `Main.StateModel` treated the nil that
+  `$modal` publishes on subscribe as a dismissal and reset `mainModalScreen`. It now skips that first value.
+
+Whether the harness's tap launched the app or reached a running one isn't known, so this is the likely
+cause, not a proven one. A second agentic run, or killing Trio in the simulator and tapping the
+notification, would confirm it. A tap on a running app took the same path as before.
 
 ## Not tested
 
