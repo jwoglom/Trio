@@ -1,10 +1,8 @@
 import Foundation
 import UserNotifications
 
-/// Notification delegate from launch until `BaseUserNotificationsManager` exists.
-///
-/// The manager is created only after Core Data loads, but iOS hands over the tap that launched
-/// the app right after `didFinishLaunching`. Without a delegate by then, that tap is dropped.
+/// Holds notification taps from launch until `BaseUserNotificationsManager` (created after Core Data
+/// loads) takes over; iOS drops a launching tap if no delegate is set by the end of `didFinishLaunching`.
 final class EarlyNotificationResponses: NSObject, UNUserNotificationCenterDelegate {
     static let shared = EarlyNotificationResponses()
 

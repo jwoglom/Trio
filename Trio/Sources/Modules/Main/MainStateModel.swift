@@ -18,7 +18,9 @@ extension Main {
                 .receive(on: DispatchQueue.main)
                 .assign(to: &$modal)
 
+            // Skip the initial nil: it is not a dismissal, and it cleared screens requested at launch.
             $modal
+                .dropFirst()
                 .removeDuplicates { $0?.id == $1?.id }
                 .filter { $0 == nil }
                 .sink { _ in
