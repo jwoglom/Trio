@@ -62,4 +62,18 @@ echo "${submodules_info}" | while IFS="|" read -r submodule_name sub_branch sub_
     /usr/libexec/PlistBuddy -c "Add :${submodules_key}:${submodule_name}:commit_sha string ${sub_sha}" "${info_plist_path}"
 done
 
+# --- Browser build monitor ---
+# The browser build writes this file unless the repository variable BROWSER_BUILD_MONITOR is off.
+# It holds the repository, branch and workflow, and, when GH_PAT is set, that token (concealed,
+# not encrypted). Merge it without printing it. Remove any old keys first so a build without the
+# file never carries an older build's token.
+for key in com-trio-browser-build-repo com-trio-browser-build-ref com-trio-browser-build-workflow com-trio-browser-build-token; do
+    /usr/libexec/PlistBuddy -c "Delete :${key}" "${info_plist_path}" >/dev/null 2>&1 || true
+done
+monitor_file="${SRCROOT}/.browser-build-monitor.plist"
+if [ -f "${monitor_file}" ]; then
+    /usr/libexec/PlistBuddy -c "Merge ${monitor_file}" "${info_plist_path}" >/dev/null
+    echo "Browser build monitor settings added."
+fi
+
 echo "BuildDetails.plist has been updated at: ${info_plist_path}"

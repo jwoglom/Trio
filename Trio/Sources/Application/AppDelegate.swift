@@ -19,6 +19,8 @@ class AppDelegate: NSObject, UIApplicationDelegate, ObservableObject, UNUserNoti
         let crashReportingEnabled: Bool = PropertyPersistentFlags.shared.crashlyticsSharingEnabled ?? true
         CrashReportingGate.configureAtLaunch(enabled: crashReportingEnabled)
 
+        UNUserNotificationCenter.current().delegate = EarlyNotificationResponses.shared
+
         return true
     }
 
@@ -28,6 +30,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, ObservableObject, UNUserNoti
     /// No-op if a send already landed within the last 24h.
     func applicationWillEnterForeground(_: UIApplication) {
         telemetry?.checkAndSendIfOverdue(reason: .foreground)
+        Task { await BrowserBuildMonitor.shared.evaluate(reason: .foreground) }
     }
 
     func application(

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com-trio-browser-build-ref</key>
+	<string>dev</string>
+	<key>com-trio-browser-build-repo</key>
+	<string>jwoglom/trio</string>
+	<key>com-trio-browser-build-workflow</key>
+	<string>build_trio.yml</string>
+</dict>
+</plist>

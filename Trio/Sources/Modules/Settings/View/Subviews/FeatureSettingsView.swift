@@ -44,6 +44,18 @@ struct FeatureSettingsView: BaseView {
                 }
             )
             .listRowBackground(Color.chart)
+
+            if BrowserBuildMonitor.shared.isConfigured {
+                Section(
+                    header: Text("Browser Build"),
+                    content: {
+                        NavigationLink("Browser Build Status") {
+                            BrowserBuildStatusView()
+                        }
+                    }
+                )
+                .listRowBackground(Color.chart)
+            }
         }
         .scrollContentBackground(.hidden)
         .background(appState.trioBackgroundColor(for: colorScheme))

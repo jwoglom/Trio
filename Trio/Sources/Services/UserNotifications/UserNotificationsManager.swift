@@ -58,6 +58,10 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
         clearLegacyCarbsRequiredNotification()
         clearLegacyLoopNotifications()
         subscribeGlucoseUpdates()
+
+        for response in EarlyNotificationResponses.shared.takePending() {
+            handle(response)
+        }
     }
 
     private func configureNotificationCategories() {
@@ -231,10 +235,20 @@ extension BaseUserNotificationsManager: UNUserNotificationCenterDelegate {
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
         defer { completionHandler() }
+        handle(response)
+    }
 
+    private func handle(_ response: UNNotificationResponse) {
         let userInfo = response.notification.request.content.userInfo
         if userInfo[AlertUserInfoKey.managerIdentifier.rawValue] is String {
             trioAlertManager.handleNotificationResponse(response)
+            return
+        }
+
+        if userInfo[UserNotificationBrowserBuildNotifier.userInfoKey] != nil {
+            Task { @MainActor in
+                TrioApp.resolver.resolve(Router.self)?.mainModalScreen.send(.browserBuildStatus)
+            }
             return
         }
 

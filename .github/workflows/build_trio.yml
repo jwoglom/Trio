@@ -271,6 +271,45 @@ jobs:
       - name: Sync clock
         run: sudo sntp -sS time.windows.com
 
+      # Let Trio watch, and keep running, this build workflow. On by default, with no setup.
+      # The app always gets this repository, branch and workflow name, so it can read the public
+      # runs and tell the user when the build needs attention. When the GH_PAT secret is set (the
+      # browser build needs it anyway), it is put in the app too, so Trio can re-enable this
+      # workflow, start a build every 7 days and re-run builds GitHub had no Mac for.
+      # GH_PAT is a broad token, and anyone with a copy of the app can extract it: see
+      # DeveloperDocs/BrowserBuildMonitor.md. Set the repository variable BROWSER_BUILD_MONITOR to
+      # "watch" to leave the token out, or to "off" to leave the monitor out entirely.
+      - name: Configure browser build monitor
+        if: vars.BROWSER_BUILD_MONITOR != 'off'
+        env:
+          MONITOR_MODE: ${{ vars.BROWSER_BUILD_MONITOR }}
+          MONITOR_TOKEN: ${{ secrets.GH_PAT }}
+          MONITOR_REPO: ${{ github.repository }}
+          MONITOR_REF: ${{ env.TARGET_BRANCH }}
+        run: |
+          python3 - <<'PY'
+          import base64, os, plistlib
+          key = b"trio-browser-build-monitor"  # must match BrowserBuildConfiguration.obfuscationKey
+          settings = {
+              "com-trio-browser-build-repo": os.environ["MONITOR_REPO"],
+              "com-trio-browser-build-ref": os.environ["MONITOR_REF"],
+              "com-trio-browser-build-workflow": "build_trio.yml",
+          }
+          token = os.environ.get("MONITOR_TOKEN", "").strip()
+          if os.environ.get("MONITOR_MODE", "") == "watch":
+              print("Browser build monitor: watch only (BROWSER_BUILD_MONITOR is watch), no token in the app.")
+          elif token:
+              data = bytes(b ^ key[i % len(key)] for i, b in enumerate(token.encode()))
+              settings["com-trio-browser-build-token"] = base64.b64encode(data).decode()
+              with open(os.environ["GITHUB_ENV"], "a") as env:
+                  env.write("TRIO_IPA_HAS_TOKEN=true\n")
+              print("Browser build monitor: GH_PAT included, Trio can keep this workflow running.")
+          else:
+              print("Browser build monitor: no GH_PAT, so Trio only watches this repository's builds.")
+          with open(".browser-build-monitor.plist", "wb") as f:
+              plistlib.dump(settings, f)
+          PY
+
       # Build signed Trio IPA file
       - name: Fastlane Build & Archive
         run: bundle exec fastlane build_trio
@@ -292,6 +331,12 @@ jobs:
           FASTLANE_ISSUER_ID: ${{ secrets.FASTLANE_ISSUER_ID }}
           FASTLANE_KEY: ${{ secrets.FASTLANE_KEY }}
           MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+
+      # An IPA that carries the browser build monitor's token must not be uploaded as an artifact:
+      # artifacts of a public repository can be downloaded by any signed-in GitHub user.
+      - name: Keep IPA with token out of artifacts
+        if: always() && env.TRIO_IPA_HAS_TOKEN == 'true'
+        run: rm -f artifacts/*.ipa .browser-build-monitor.plist
 
       # Upload Build artifacts
       - name: Upload build log, IPA and Symbol artifacts
