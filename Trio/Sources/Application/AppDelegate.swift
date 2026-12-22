@@ -19,6 +19,8 @@ class AppDelegate: NSObject, UIApplicationDelegate, ObservableObject, UNUserNoti
         let crashReportingEnabled: Bool = PropertyPersistentFlags.shared.crashlyticsSharingEnabled ?? true
         CrashReportingGate.configureAtLaunch(enabled: crashReportingEnabled)
 
+        UNUserNotificationCenter.current().delegate = EarlyNotificationResponses.shared
+
         return true
     }
 
